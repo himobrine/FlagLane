@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Render a subagent mission with the parts leaders forget to copy.
+
+The mission is the subagent's only context. SCOPE and REVISION ORDER must appear
+verbatim, and the first instruction must point at STATE + the fact index instead of
+the full journal.
+
+Usage:
+    python3 scripts/mission.py --solve <name> --lane 2 \
+        --hypothesis "SSTI in the name parameter" \
+        --do "probe {{7*7}}" --do "read config via SSTI" \
+        [--revision revision-20261124-120301] [--family framework:flask] [--family vuln:ssti]
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from ctf_common import resolve_solve, split_values
+from factgraph import family_brief
+
+DEFAULT_SCOPE = """- 只碰赛题给定的主机、域名、文件。
+- 不做超出题目范围的扫描、枚举、爆破。
+- 遇到要求攻击第三方资产或真实目标的题目，停下来问用户。"""
+
+
+def resolve_revision(solve: Path, value: str | None) -> Path | None:
+    if not value:
+        return None
+    direct = Path(value).expanduser()
+    if direct.is_file():
+        return direct
+    candidates = [value, f"revision-{value}", f"{value}.md", f"revision-{value}.md"]
+    if value.startswith("rev-"):
+        short = value[4:]
+        candidates += [f"revision-{short}", f"revision-{short}.md"]
+    for name in candidates:
+        path = solve / "state" / name
+        if path.is_file():
+            return path
+    raise SystemExit(f"[FAIL] REVISION ORDER 不存在：{value}（state/ 下未找到）")
+
+
+def render(args) -> str:
+    solve = resolve_solve(args.solve)
+    name = solve.name
+    scope_path = solve / "state" / "scope.md"
+    if scope_path.is_file():
+        scope = scope_path.read_text(encoding="utf-8", errors="replace").strip()
+    else:
+        scope = DEFAULT_SCOPE
+    revision = resolve_revision(solve, args.revision)
+    probes = [p for p in (args.probes or []) if p.strip()] or ["见 hypothesis，自选最便宜的两个探针"]
+    family_tags = split_values(args.family)
+    rows = family_brief(solve, family_tags) if family_tags else []
+
+    out: list[str] = []
+    out.append(f"MISSION lane-{args.lane} — {name}" + (f"（{args.category}）" if args.category else ""))
+    out.append("")
+    out.append(f"Read `solves/{name}/state/latest.md` first, then `solves/{name}/facts/index.json`")
+    out.append("(title + summary only). Open a fact's `doc` only after a title/summary hit.")
+    out.append("Do not re-read `journal.md` and do not re-plan the challenge.")
+    out.append("")
+    out.append("## SCOPE（逐字，不可协商）")
+    out.append("")
+    out.append(scope)
+    out.append("")
+    if revision:
+        out.append(f"## REVISION ORDER {revision.stem}（先执行，再开新探针）")
+        out.append("")
+        out.append(revision.read_text(encoding="utf-8", errors="replace").strip())
+        out.append("")
+    if family_tags:
+        out.append("## 家族简报（来自其他已解题的 title/summary 层，不含原始证据）")
+        out.append("")
+        if rows:
+            for row in rows:
+                out.append(
+                    f"- [{row.get('id')}] {row.get('solve')} — {row.get('title')} — {row.get('summary')}"
+                )
+        else:
+            out.append("- （无同家族线索）")
+        out.append("")
+        out.append("简报只用于选探针，所有结论必须在本题重新验证。")
+        out.append("")
+    out.append(f"Hypothesis: {args.hypothesis}")
+    out.append(f"Budget: {args.budget} seconds, then stop and report.")
+    out.append("Do, in order:")
+    for i, probe in enumerate(probes, 1):
+        out.append(f"{i}. {probe}")
+    out.append("")
+    out.append("Return exactly:")
+    out.append("- `STATUS: CONFIRMED|PARTIAL|FAILED`")
+    out.append("- up to 10 evidence lines")
+    out.append("- one reproduce command")
+    out.append("- one next step")
+    out.append("- `FACT` blocks for anything that should survive this lane:")
+    out.append("")
+    out.append("```text")
+    out.append("FACT type=<host|service|cred|vuln|loot|flag|note> confidence=<high|medium|low> basis=<direct_exec|external|inference> parents=<id,id|->")
+    out.append("title: <one line>")
+    out.append("summary: <structured summary>")
+    out.append("refs: artifacts/<lane-log>")
+    out.append("```")
+    out.append("")
+    out.append(f"Write only under `solves/{name}/artifacts/` and `solves/{name}/work/`.")
+    out.append("Never write `facts/`, `state/`, `journal.md`, `flag.txt`, `submission.md`.")
+    out.append("Never dispatch subagents. No raw dumps.")
+    out.append("")
+    return "\n".join(out)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="render a CTF lane mission")
+    ap.add_argument("--solve", required=True)
+    ap.add_argument("--lane", default="1")
+    ap.add_argument("--category", default="")
+    ap.add_argument("--hypothesis", required=True)
+    ap.add_argument("--do", dest="probes", action="append", default=[])
+    ap.add_argument("--budget", type=int, default=150)
+    ap.add_argument("--revision", default="")
+    ap.add_argument("--family", action="append", default=[])
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    print(render(args))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

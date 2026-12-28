@@ -1,0 +1,155 @@
+CTF 快速解题 Skill PRD
+项目	内容
+文档版本	v1.0
+目标运行时	opencode（当前版本，支持原生 skill 懒加载与后台子代理）
+模型后端	DeepSeek API（deepseek-chat / deepseek-reasoner）
+核心目标	在 CTF 竞赛时间压力下，以最短墙钟时间完成解题，并自动产出可交付的 Writeup（WP）
+非目标	替代人工完成零日挖掘；覆盖所有冷门 CTF 分支；支持多 provider 模型路由
+1. 背景与问题定义
+当前用户在 opencode + DeepSeek 环境下缺少一套成体系的 CTF 解题 skill。零散使用通用 agent 存在三个结构性缺陷：
+
+时间黑洞：模型倾向于在低信号方向上反复尝试，缺乏强制放弃机制，导致比赛时间被单一题目耗尽。
+
+串行瓶颈：工具分诊、假设验证、利用构造全部在主会话中串行执行，墙钟时间无法压缩。
+
+WP 事后补写质量差：解题过程中不记录关键因果，等 flag 出来再让模型“回忆”，要么丢失细节，要么消耗大量额外 token。
+
+本 PRD 定义一套可直接落地于 opencode 的 CTF skill 组合，明确每个 skill 的来源（复用 / 适配 / 借鉴）、架构分层、模型策略、并行机制与 WP 生命周期约束。
+
+2. Skill 来源与选型决策
+2.1 来源总览
+Skill 组件	来源	许可证	与 opencode 的兼容性	决策
+ctf-speedrun	Clotilde030603/ctf-agent-opencode，.opencode/skills/ctf-speedrun/	MIT	原生 opencode skill，compatibility: opencode	直接复用
+ctf-orchestrator	同上仓库，.opencode/skills/ctf-orchestrator/	MIT	原生 opencode skill	直接复用
+ctf-solve-teach（journal + 目录契约部分）	Wangxiaolu0716/ctf-solve-teach，DSH 插件，但 skills/ctf-solve-teach/ 可作为独立 skill 复制到任意 agent	见仓库	skill 部分与框架解耦，可移植到 opencode	适配复用（journal 约束 + solves/ 目录契约）
+ctf-writeup	ljagiello/ctf-skills 中的 ctf-writeup/，提供 submission 风格标准化 WP 生成	见仓库	可移植（目录复制到 .opencode/skills/ 即可）	适配复用（WP 生成模板）
+DSH-CTF-Mode 编排哲学	Cristallin2006/DSH-CTF-Mode，面向 DeepSeek Harness	见仓库	不直接运行于 opencode，但其“主代理判断 + Solver 执行 + 结构化记忆”架构可借鉴	仅借鉴架构原则，不直接安装
+opencode 原生机制	懒加载 skill、后台子代理、task-parallel 工具	内置	原生	作为架构底座
+2.2 为什么选这些来源，而不是“从零手写”
+ctf-speedrun 和 ctf-orchestrator 是为 opencode 原生编写的 skill，直接落在 .opencode/skills/ 下即可被 opencode 的懒加载机制识别，无需任何适配层。ctf-speedrun 内置了严格的时间盒规则（triage 2–3 分钟、单 lane 2–3 分钟无信号即杀、easy/medium 总预算 15–20 分钟）和并行 lane 上限（最多 4 lane，含 2–3 条假设 lane + 1 条工具 lane），这些规则是本 PRD 速度目标的行为基础。ctf-orchestrator 负责分诊后的单一主 skill 路由和证据驱动的分类判断，避免一次性加载全部专业方向导致的上下文膨胀。
+
+ctf-solve-teach 和 ljagiello/ctf-writeup 解决的是“解题过程中留痕、flag 出现后快速组装 WP”的问题。ctf-solve-teach 的七问循环（现象 → 判断 → 工具 → 执行 → 结果 → 知识点 → 下一步）和 solves/<题目名>/ 目录契约，本质上是一种强制记录协议，WP 的原材料在解题过程中自然生长，而不是事后补写。ljagiello 的 ctf-writeup 提供 submission 风格的标准化输出，适合比赛交接和快速验收。
+
+DSH-CTF-Mode 本身不能直接安装到 opencode，但它的分层原则——“模型选择分析路线，运行层维护可靠状态，skill 提供专业方法；主代理负责判断与复核，Solver 负责具体工作”——是 opencode 下设计子代理编排时最值得迁移的架构约束。
+
+2.3 安装路径
+text
+.opencode/skills/
+├── ctf-speedrun/          ← 从 Clotilde030603/ctf-agent-opencode 复制
+├── ctf-orchestrator/      ← 从同一仓库复制
+├── ctf-solve-teach/       ← 从 Wangxiaolu0716/ctf-solve-teach 的 skills/ 目录复制
+└── ctf-writeup/           ← 从 ljagiello/ctf-skills 的 ctf-writeup/ 目录复制
+opencode 会在项目级搜索 .opencode/skills/<name>/SKILL.md，在全局级搜索 ~/.config/opencode/skills/<name>/SKILL.md，并兼容 .claude/skills/ 和 .agents/skills/ 路径。SKILL.md 必须包含 name 和 description frontmatter，skill 按需加载，未触发时不占用 turn-1 上下文。
+
+3. 架构需求
+3.1 分层架构：行为层 / 执行层 / 记录层
+层	职责	对应组件	关键约束
+行为层	决定“做什么、什么时候停”	ctf-speedrun + ctf-orchestrator	时间盒强制；单一主 skill 路由；证据驱动的分类决策
+执行层	决定“每步多快、怎么并行”	opencode 后台子代理 + task-parallel + DeepSeek 模式切换	工具 lane 并行；chat 为默认；reasoner 仅按需升级；并发上限遵守 API 速率限制
+记录层	决定“WP 何时以及如何产生”	ctf-solve-teach（journal）+ ctf-writeup（submission）	每步留痕；flag 确认后立即组装；不依赖事后回忆
+三层之间通过 主会话（primary agent） 衔接：主会话持有 ctf-orchestrator 的分诊结果，决定 lane 的 spawn/kill，接收子代理的结构化结果，并在 flag 出现后触发 WP 组装。子代理不直接写 WP，只负责产出可被主会话消费的证据片段和日志条目。
+
+3.2 模型策略：DeepSeek 的 chat / reasoner 双档
+DeepSeek 没有 Anthropic 式的 Haiku/Sonnet/Opus 三层模型，但提供了两个延迟特征截然不同的模式：
+
+模式	典型延迟	CTF 中的定位
+deepseek-chat（非思考）	约 200 ms – 3 s	默认全程使用：分诊、工具调用、脚本生成、常规利用链、子代理执行
+deepseek-reasoner（思考）	约 8–60 s，复杂任务更长	按需升级：仅用于主会话的单点深度推理（复杂逆向逻辑、自定义协议分析、连续失败 2 次后的关键判断）
+实测延迟数据显示，deepseek-chat 在 agent 任务中的平均延迟约 3.29 s，而 deepseek-reasoner 平均约 8.28 s，复杂场景可到 10–60 s。因此，将 reasoner 用于并行子代理会直接抵消并行收益——多个 reasoner 同时运行，墙钟时间由最慢者决定，且 API 速率限制（约 5 req/min 免费档）会进一步加剧排队。
+
+模型策略的强制规则：
+
+子代理一律使用 deepseek-chat，不使用 deepseek-reasoner。
+
+主会话默认使用 deepseek-chat。
+
+主会话仅在以下条件之一满足时才切换到 deepseek-reasoner：deepseek-chat 连续失败 2 次；或题目证据明确指向高复杂度推理（如需要构造多步 ROP 链、逆向自定义 VM、分析加密协议中的非线性逻辑）。
+
+reasoner 的单次调用应携带已经过摘要的结构化证据，而不是原始工具输出全文，以控制思考 token 和延迟。
+
+3.3 并行机制：lane 模型与并发上限
+Lane 定义
+沿用 ctf-speedrun 和 ctf-orchestrator 的 lane 模型，并在 opencode 中落地为后台子代理：
+
+工具 lane（triage lane） ：file、strings、binwalk、exiftool、checksec 等并行执行，时间盒 30–60 秒。
+
+假设 lane：2–3 条并行假设验证，单 lane 时间盒 2–3 分钟，无新信号即杀。
+
+总 lane 上限：4 条（含工具 lane），假设 lane 不超过 3 条。
+
+opencode 落地方式
+使用 opencode 的 task 工具配合 run_in_background: true 派出子代理，主会话继续分诊或等待合并触发条件。opencode 生态中 oh-my-opencode 的 Background Agents 默认允许 5 个并发任务 per provider/model，并设有 180 秒 stale timeout（无活动即回收）。这一并发上限与 CTF 的 lane 模型基本吻合，但需要根据 DeepSeek 账户的实际速率限制调低。
+
+对于需要一次性 fan-out 多个独立子任务的情况，opencode 的 task-parallel 工具可以并行派发 2–5 个独立子任务并收集合并摘要。本 PRD 的 lane 数量控制在 4 条以内，task-parallel 可直接覆盖工具 lane 的并发需求。
+
+合并与杀死触发条件
+直接复用 ctf-speedrun 的触发器：
+
+合并：flag 片段出现；可利用原语确认；可复现 PoC；分类被证据确定。
+
+杀死：时间预算耗尽无信号；连续 3 次探测返回相同阴性结果；lane 的前提被其他 lane 证伪；已有 lane 合并并正在向 flag 推进。
+
+3.4 WP 生命周期：同步记录 + 即时组装
+WP 不能作为解题后的“独立阶段”，否则要么丢失因果细节，要么消耗额外 reasoner 调用。本 PRD 定义 “journal 全程写入 + submission WP 即时组装” 的双层机制：
+
+Journal 层（解题过程中持续写入） ：
+
+每个有实质动作的步骤记录四字段：
+
+text
+现象：
+判断：
+动作：
+结果：
+这一约束来自 ctf-solve-teach 的七问循环的裁剪版，保留了解题因果链的最小充分信息。journal 写入 solves/<题目名>/journal.md，与 artifacts/、work/、scripts/ 同级，遵循 ctf-solve-teach 的目录契约。
+
+Submission WP 层（flag 确认后立即触发） ：
+
+flag 出现或确认的同一轮，主会话调用 ctf-writeup skill，以 journal + 关键脚本 + flag 为输入，生成 1–3 步 submission 风格 WP。ljagiello 的 ctf-writeup 专为“比赛交接与主办方审查”设计，输出标准化 Markdown，包含挑战元数据、简洁解题步骤和 flag。WP 不依赖对完整解题过程的二次回忆，而是对已有 journal 条目的结构化整理。
+
+如果需要长期复盘（赛后），可以用 ctf-solve-teach 的质量门补齐完整 9 章版本；但比赛期间只要求 submission 版，以保护速度。
+
+3.5 上下文纪律
+opencode 的 skill 懒加载已经解决了“启动时注入全部技能”的问题，但 CTF 中的工具输出（strings 全文、binwalk 完整列表、网络抓包）仍然可能在几轮内膨胀上下文。强制规则：
+
+子代理返回给主会话的结果必须是摘要 + 关键证据行，而不是原始输出全文。
+
+主会话在升级到 deepseek-reasoner 之前，必须先将当前证据压缩为结构化摘要。
+
+专业方向的详细方法论保持在各自 SKILL.md 或 references/ 中，按需加载，不嵌入 ctf-orchestrator 主文件。
+
+4. 性能指标与验收标准
+指标	目标	测量方式
+easy/medium 题目墙钟时间	≤ 20 分钟	从题目加载到 flag 确认
+hard 题目墙钟时间	≤ 40 分钟	同上
+triage 完成时间	≤ 3 分钟	工具 lane 返回分类证据
+低信号 lane 存活时间	≤ 3 分钟	从 spawn 到 kill
+reasoner 调用占比	≤ 20% 的总 LLM 调用次数	日志统计
+WP 产出	flag 确认后 ≤ 2 轮内生成 submission WP	检查 solves/<题目名>/README.md 或 WP 文件存在
+子代理并发	≤ 4 lane，且遵守 DeepSeek 速率限制	无 429 错误或长时间排队
+验收场景：
+
+给定一个包含多文件的 misc/forensics 题，工具 lane 在 60 秒内并行完成 file/strings/binwalk/exiftool，主会话在 3 分钟内给出分类和 top 2 攻击方向。
+
+一个 medium web 题在 20 分钟内完成，全程未触发 deepseek-reasoner（或仅触发 1 次）。
+
+flag 确认后 2 轮内，solves/<题目名>/ 下存在 journal.md 和 submission WP，WP 包含可复跑脚本。
+
+5. 风险与限制
+风险	影响	缓解措施
+DeepSeek API 速率限制（免费档约 5 req/min）	并行 lane 可能排队，抵消并行收益	并发上限设为 3–4；工具 lane 合并为单次子代理批量执行；监控 429 并动态降 lane
+deepseek-reasoner 延迟不可控	主会话单次等待 30–60 s，拖垮整体节奏	强制 reasoner 仅在 chat 连续失败 2 次后触发；触发前压缩证据
+ctf-solve-teach / ctf-writeup 非 opencode 原生编写	可能存在 frontmatter 或路径兼容问题	复制后验证 SKILL.md 的 name/description 符合 opencode 规范；目录名与 frontmatter name 一致
+子代理 stale timeout（180 s）可能误杀长时间爆破 lane	爆破类 lane 被提前回收	对爆破/枚举类子任务使用 task-parallel 的同步模式或提高 stale timeout；或将其归入工具 lane 的自动化脚本，不在 agent 层等待
+无跨模型路由，单 API 下的“快慢切换”粒度有限	无法像 Haiku/Opus 那样在模型层面做细粒度路由	用 chat/reasoner 双档 + lane 并发 + 上下文摘要共同补偿；不引入多 API Key 轮询插件增加延迟
+6. 交付物清单
+交付物	说明
+.opencode/skills/ctf-speedrun/	直接复用，时间盒与 lane 规则的行为层
+.opencode/skills/ctf-orchestrator/	直接复用，分诊路由与单一主 skill 决策
+.opencode/skills/ctf-solve-teach/	适配复用，提取 journal 约束与 solves/ 目录契约
+.opencode/skills/ctf-writeup/	适配复用，submission WP 生成
+opencode.json 权限片段	允许 ctf-* skill 自动加载，限制非 CTF skill 需询问
+DeepSeek 模式切换规则	写入主 SKILL.md 或 AGENTS.md，明确 chat 默认 / reasoner 升级判据
+solves/ 目录模板	00-brief.md、journal.md、artifacts/、work/、scripts/ 的空目录与占位文件
+总结：这套架构的核心不是“找到一个更快的模型”，而是在 DeepSeek 单 API 的约束下，用 ctf-speedrun/ctf-orchestrator 管住行为纪律，用后台子代理和 chat/reasoner 双档管住执行延迟，用 ctf-solve-teach/ctf-writeup 管住 WP 不成为赛后负担。三个来源中，前两者原生兼容 opencode，后两者以 skill 目录形式移植，DSH-CTF-Mode 仅作为编排原则的参照。
+

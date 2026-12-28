@@ -1,0 +1,113 @@
+{
+  "sha": "20d182d9377f0467830f314bb0f843cae4dbf55e",
+  "node_id": "C_kwDORGZ7l9oAKDIwZDE4MmQ5Mzc3ZjA0Njc4MzBmMzE0YmIwZjg0M2NhZTRkYmY1NWU",
+  "commit": {
+    "author": {
+      "name": "Lukasz Jagiello",
+      "email": "jagiello.lukasz@gmail.com",
+      "date": "2026-11-15T03:04:19Z"
+    },
+    "committer": {
+      "name": "GitHub",
+      "email": "noreply@github.com",
+      "date": "2026-11-15T03:04:19Z"
+    },
+    "message": "chore(deps): override basic-ftp to 6 and @hono/node-server to 2.1.7+ in evals (#125)\n\nbasic-ftp 5.3.1 (via promptfoo > proxy-agent > pac-proxy-agent > get-uri)\nis affected by GHSA-5pm8-86m8-9m6r. The only patched line is 6.2.4+, and\nget-uri 8.0.1 (latest) still requires ^5.3.1, so an override is the only\nway to pick it up. 6.2.6 also fixes GHSA-2w5v-vj22-jp27 in downloadToDir().\n\nThe 6.0.0 breaking change only disables separate transfer hosts by\ndefault (FTP bounce protection). get-uri uses Client, access, lastMod,\nlist, downloadTo and close, none of which changed, and the evals never\nfetch ftp:// URIs.\n\n@hono/node-server 2.1.5 is affected by GHSA-jpvv-r467-5p4w. promptfoo\n0.125.1 (latest) pins it exactly, so it needs an override even though\nthe @modelcontextprotocol/sdk range (^2.0.5) already allows the fix. The\nfloor is 2.1.7 so it also covers GHSA-fj57-4f93-cfw6; it resolves to\n2.1.8 and still dedupes with the MCP SDK copy.\n\nDrop the overrides once get-uri moves to basic-ftp 6 and promptfoo\nmoves past @hono/node-server 2.1.5.",
+    "tree": {
+      "sha": "ae60fd112efeee78d0a363c58f21f871fd867d47",
+      "url": "https://api.github.com/repos/ljagiello/ctf-skills/git/trees/ae60fd112efeee78d0a363c58f21f871fd867d47"
+    },
+    "url": "https://api.github.com/repos/ljagiello/ctf-skills/git/commits/20d182d9377f0467830f314bb0f843cae4dbf55e",
+    "comment_count": 0,
+    "verification": {
+      "verified": true,
+      "reason": "valid",
+      "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJq+SEzCRC1aQ7uu5UhlAAAQ5UQAKgp/Lk4Lt67sHrIxf+1sYwP\n+o7dwqyvKNbtx9LY+5bpy6sn2ck77/4RSDrBDjL16eN9jazxWiv5DuWlkr5KB9JB\nDYjpJbtw+1MJN5kPbLvOmd7Y7Gf7CAxv2VWbAqE5K1eFdDFZ9CIwt0rMh7UKis4F\nHLJZTCqMx7019d42VSMG+aIEiaBFHJIa9sdzLH7L7d/lkqZmkHALXtG8cxe6X/Jw\nLOT+JV9YGHg/i+Yo35YNmHUa92dhoX9/EWO8Jxnc88gn6ZFeUuaMd9xpVYPUPJP2\n52LjtQAz/ycNnthzE22VGkOKTmEyrZ9IhWdwqxF6YXGGIYw2+8Qi1CwTSqaPPXNJ\nfqQCLlWUEinY0uk74jOy4e8Bwkt3HrHkhm7UuzBXl2fpMtqNdW1RWE7VxSK20Ad/\nLi+CmOT/zndLkZSknztNDKfg3AfMbzlbUlVces6xmVs5L+HTrpbVlRD1gphluk21\nEXTD18yVB8W8K8F2OqlGGsjeEiUtXG0+9asBHH598i+f2JpmtkMIFQR65gCtIlKh\n9kLXhFYG5Z2nUtcASMq3JISpThsG9BYI1+bMbLeX3zybfCo2qJMwksOyH9BLcxwO\nzJ+p5b1zyrPAHENSdvuyyrYjwNO1i8/gg43eL4La8Cx2XboPGmslGqJl93FvM8cu\n+vIo+NFkg1XVjSY9fH/r\n=OT0D\n-----END PGP SIGNATURE-----\n",
+      "payload": "tree ae60fd112efeee78d0a363c58f21f871fd867d47\nparent ce5f6a274f1d3edcb62447792400919ae1b580ca\nauthor Lukasz Jagiello <jagiello.lukasz@gmail.com> 1794711859 -0800\ncommitter GitHub <noreply@github.com> 1794711859 -0800\n\nchore(deps): override basic-ftp to 6 and @hono/node-server to 2.1.7+ in evals (#125)\n\nbasic-ftp 5.3.1 (via promptfoo > proxy-agent > pac-proxy-agent > get-uri)\nis affected by GHSA-5pm8-86m8-9m6r. The only patched line is 6.2.4+, and\nget-uri 8.0.1 (latest) still requires ^5.3.1, so an override is the only\nway to pick it up. 6.2.6 also fixes GHSA-2w5v-vj22-jp27 in downloadToDir().\n\nThe 6.0.0 breaking change only disables separate transfer hosts by\ndefault (FTP bounce protection). get-uri uses Client, access, lastMod,\nlist, downloadTo and close, none of which changed, and the evals never\nfetch ftp:// URIs.\n\n@hono/node-server 2.1.5 is affected by GHSA-jpvv-r467-5p4w. promptfoo\n0.125.1 (latest) pins it exactly, so it needs an override even though\nthe @modelcontextprotocol/sdk range (^2.0.5) already allows the fix. The\nfloor is 2.1.7 so it also covers GHSA-fj57-4f93-cfw6; it resolves to\n2.1.8 and still dedupes with the MCP SDK copy.\n\nDrop the overrides once get-uri moves to basic-ftp 6 and promptfoo\nmoves past @hono/node-server 2.1.5.",
+      "verified_at": "2026-11-15T03:04:19Z"
+    }
+  },
+  "url": "https://api.github.com/repos/ljagiello/ctf-skills/commits/20d182d9377f0467830f314bb0f843cae4dbf55e",
+  "html_url": "https://github.com/ljagiello/ctf-skills/commit/20d182d9377f0467830f314bb0f843cae4dbf55e",
+  "comments_url": "https://api.github.com/repos/ljagiello/ctf-skills/commits/20d182d9377f0467830f314bb0f843cae4dbf55e/comments",
+  "author": {
+    "login": "ljagiello",
+    "id": 380707,
+    "node_id": "MDQ6VXNlcjM4MDcwNw==",
+    "avatar_url": "https://avatars.githubusercontent.com/u/380707?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/ljagiello",
+    "html_url": "https://github.com/ljagiello",
+    "followers_url": "https://api.github.com/users/ljagiello/followers",
+    "following_url": "https://api.github.com/users/ljagiello/following{/other_user}",
+    "gists_url": "https://api.github.com/users/ljagiello/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/ljagiello/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/ljagiello/subscriptions",
+    "organizations_url": "https://api.github.com/users/ljagiello/orgs",
+    "repos_url": "https://api.github.com/users/ljagiello/repos",
+    "events_url": "https://api.github.com/users/ljagiello/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/ljagiello/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "committer": {
+    "login": "web-flow",
+    "id": 19864447,
+    "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+    "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/web-flow",
+    "html_url": "https://github.com/web-flow",
+    "followers_url": "https://api.github.com/users/web-flow/followers",
+    "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+    "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+    "organizations_url": "https://api.github.com/users/web-flow/orgs",
+    "repos_url": "https://api.github.com/users/web-flow/repos",
+    "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/web-flow/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "parents": [
+    {
+      "sha": "ce5f6a274f1d3edcb62447792400919ae1b580ca",
+      "url": "https://api.github.com/repos/ljagiello/ctf-skills/commits/ce5f6a274f1d3edcb62447792400919ae1b580ca",
+      "html_url": "https://github.com/ljagiello/ctf-skills/commit/ce5f6a274f1d3edcb62447792400919ae1b580ca"
+    }
+  ],
+  "stats": {
+    "total": 14,
+    "additions": 8,
+    "deletions": 6
+  },
+  "files": [
+    {
+      "sha": "2a0a89a7687652969b919ee647dd72d594225c0c",
+      "filename": "evals/package-lock.json",
+      "status": "modified",
+      "additions": 6,
+      "deletions": 6,
+      "changes": 12,
+      "blob_url": "https://github.com/ljagiello/ctf-skills/blob/20d182d9377f0467830f314bb0f843cae4dbf55e/evals%2Fpackage-lock.json",
+      "raw_url": "https://github.com/ljagiello/ctf-skills/raw/20d182d9377f0467830f314bb0f843cae4dbf55e/evals%2Fpackage-lock.json",
+      "contents_url": "https://api.github.com/repos/ljagiello/ctf-skills/contents/evals%2Fpackage-lock.json?ref=20d182d9377f0467830f314bb0f843cae4dbf55e",
+      "patch": "@@ -1753,9 +1753,9 @@\n       }\n     },\n     \"node_modules/@hono/node-server\": {\n-      \"version\": \"2.1.5\",\n-      \"resolved\": \"https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.5.tgz\",\n-      \"integrity\": \"sha512-MgP/I06GdvsilDspMk/qmRzpk8LOUStP6jFAbSRi40W09DhoyUn+Mj7eyKICPqeYKybOjVFLVIAQzvu1bfIa7Q==\",\n+      \"version\": \"2.1.8\",\n+      \"resolved\": \"https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.8.tgz\",\n+      \"integrity\": \"sha512-jdf7FHh6A1lzjpHHQUgxsg2GeER2vMetnAOfeActzcoli6jamlK+NAwL6Dsr5Fl3BS3tYUQzCdtZjU8Qxv7bEA==\",\n       \"dev\": true,\n       \"license\": \"MIT\",\n       \"engines\": {\n@@ -4002,9 +4002,9 @@\n       \"optional\": true\n     },\n     \"node_modules/basic-ftp\": {\n-      \"version\": \"5.3.1\",\n-      \"resolved\": \"https://registry.npmjs.org/basic-ftp/-/basic-ftp-5.3.1.tgz\",\n-      \"integrity\": \"sha512-bopVNp6ugyA150DDuZfPFdt1KZ5a94ZDiwX4hMgZDzF+GttD80lEy8kj98kbyhLXnPvhtIo93mdnLIjpCAeeOw==\",\n+      \"version\": \"6.2.6\",\n+      \"resolved\": \"https://registry.npmjs.org/basic-ftp/-/basic-ftp-6.2.6.tgz\",\n+      \"integrity\": \"sha512-0EjZCaodOz6yiokv2JA1VyKGNdGxULZ+GGlPgG9tm4d+T/bHtX1hUch8CumDneBfpIbiSdn7TaCGwpM+gwsOlw==\",\n       \"dev\": true,\n       \"license\": \"MIT\",\n       \"engines\": {"
+    },
+    {
+      "sha": "4c7ef565e08ddf67a4240aa1e4c4bfbd9d9e77f0",
+      "filename": "evals/package.json",
+      "status": "modified",
+      "additions": 2,
+      "deletions": 0,
+      "changes": 2,
+      "blob_url": "https://github.com/ljagiello/ctf-skills/blob/20d182d9377f0467830f314bb0f843cae4dbf55e/evals%2Fpackage.json",
+      "raw_url": "https://github.com/ljagiello/ctf-skills/raw/20d182d9377f0467830f314bb0f843cae4dbf55e/evals%2Fpackage.json",
+      "contents_url": "https://api.github.com/repos/ljagiello/ctf-skills/contents/evals%2Fpackage.json?ref=20d182d9377f0467830f314bb0f843cae4dbf55e",
+      "patch": "@@ -20,6 +20,8 @@\n     \"promptfoo\": \"0.125.1\"\n   },\n   \"overrides\": {\n+    \"@hono/node-server\": \"^2.1.7\",\n+    \"basic-ftp\": \"^6.2.6\",\n     \"glob\": \"^14.0.5\",\n     \"minimatch\": \"^11.0.8\"\n   }"
+    }
+  ]
+}
