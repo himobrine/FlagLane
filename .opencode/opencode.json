@@ -4,6 +4,21 @@
   "permissions": [
     { "action": "skill",    "resource": "*",     "effect": "ask"   },
     { "action": "skill",    "resource": "ctf-*", "effect": "allow" },
-    { "action": "subagent", "resource": "ctf-*", "effect": "allow" }
-  ]
+    { "action": "subagent", "resource": "ctf-*", "effect": "allow" },
+    { "action": "read", "resource": "*.env",             "effect": "deny" },
+    { "action": "read", "resource": "*.env.*",           "effect": "deny" },
+    { "action": "read", "resource": "**/.env",           "effect": "deny" },
+    { "action": "read", "resource": "**/.env.*",         "effect": "deny" },
+    { "action": "read", "resource": "**/auth.json",      "effect": "deny" },
+    { "action": "read", "resource": "**/service.json",   "effect": "deny" },
+    { "action": "read", "resource": "**/*.enc.json",     "effect": "deny" },
+    { "action": "edit", "resource": "*.env",             "effect": "deny" },
+    { "action": "edit", "resource": "*.env.*",           "effect": "deny" },
+    { "action": "edit", "resource": "**/.env",           "effect": "deny" },
+    { "action": "edit", "resource": "**/.env.*",         "effect": "deny" },
+    { "action": "edit", "resource": "**/auth.json",      "effect": "deny" },
+    { "action": "edit", "resource": "**/service.json",   "effect": "deny" },
+    { "action": "edit", "resource": "**/*.enc.json",     "effect": "deny" }
+  ],
+  "experimental": { "subagent_depth": 1 }
 }

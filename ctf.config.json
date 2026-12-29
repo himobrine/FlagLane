@@ -16,5 +16,30 @@
   "state_max_lines": 150,
   "facts_max_active": 60,
   "family_brief_max": 5,
-  "fact_doc_max_bytes": 4096
+  "fact_doc_max_bytes": 4096,
+  "scheduler": {
+    "max_lanes_total": 4,
+    "max_hypothesis_lanes": 3,
+    "default_task_timeout_min": 20,
+    "default_lane_timeout_min": 3,
+    "max_retries": 1,
+    "cooldown_seconds": 60,
+    "default_direction_quota": 2,
+    "direction_quota": {
+      "web": 2,
+      "pwn": 2,
+      "reverse": 2,
+      "crypto": 2,
+      "forensics": 2,
+      "misc": 2
+    },
+    "poll_seconds": 0.2,
+    "command_template": ""
+  },
+  "model_probe": {
+    "candidates": [],
+    "cooldown_base_seconds": 60,
+    "cooldown_max_seconds": 900,
+    "timeout_seconds": 10
+  }
 }

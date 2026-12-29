@@ -1,0 +1,414 @@
+# PRD：CTF Agent Skill 2.0（OpenCode + DeepSeek 适配版）
+
+| 项目 | 内容 |
+|---|---|
+| 文档版本 | v1.1（正式稿，替代 v1.0 评审稿） |
+| 状态 | 正式稿 |
+| 修订日期 | 2026-12-29 |
+| 产品形态 | OpenCode Skill / Primary Agent / Subagent + 外部调度器 + Workspace 契约 |
+| 参考项目 A（工程线） | [vanguard-ctf-dsh](https://github.com/JDKjin/vanguard-ctf-dsh)（MIT；基于 [CarpSec/awesome_dshCTF](https://github.com/CarpSec/awesome_dshCTF/) 二次开发）——工程化与赛场基础设施 |
+| 参考项目 B（认知线） | FlagLane（本项目现有 CTF Skill Pack 实现，[himobrine/FlagLane](https://github.com/himobrine/FlagLane)）——分诊流程与事实管理 |
+| 适配目标 | OpenCode 2.x（配置语法 V2，见 `prd-v2.md` §3；当前实测 `opencode v2.6.7`）+ DeepSeek |
+| 基线平台 | 裸机 Kali GNU/Linux Rolling 2026.3 |
+| 目标 | 将现有 CTF Skill 升级为“可分诊、可追溯、可止损、可并发、可容灾、可适配 OpenCode+DeepSeek”的 Agent 能力 |
+
+> 引用声明：本 PRD 仅借鉴参考项目的设计模式与架构思想，不复制其代码。vanguard-ctf-dsh 的 MIT 许可及上游署名见其 `LICENSE` / `NOTICE.md`；如后续引入其代码片段，须保留原版权与许可声明。
+
+## 1. 一页摘要
+
+本 PRD 将参考项目拆成两条产品线：
+
+- **认知线（FlagLane / 现有实现）**：解决“想得清楚”——分诊路由、Fact Graph、时间盒、目录契约，直接沿用当前 `ctf-leader` / `scripts/` 的既有实现。
+- **工程线（vanguard-ctf-dsh）**：解决“跑得稳”——方向配额、模型测活容灾、凭据隔离、资源防争抢、本地加速与事件驱动。
+
+适配 OpenCode + DeepSeek 的核心原则是三层分工：
+
+- **OpenCode 承载层**：用原生 Skill 按需加载、Subagent 上下文隔离、Session 持久化、Permission 和自定义 Tool 承载流程。
+- **DeepSeek 约束层**：默认会话内锁定同一模型以保持稳定前缀与缓存命中；快/慢模型通过 per-agent `model` 显式配置，并保持各 agent 前缀稳定。不依赖 strict 工具 schema 做硬约束，所有关键校验下沉代码层。
+- **外部调度层**：Timebox、并发配额、模型测活、429 冷却、状态机推进由外部调度器负责，不塞进 Agent Prompt；OpenCode 只提供事件与持久化状态。
+
+## 2. 背景与问题
+
+当前 CTF Agent Skill 主要解决“会不会解题”，在真实比赛中常出现：
+
+- 上下文膨胀，所有方向知识一次性加载，token 高且术语互相干扰。
+- 推理不可追溯，错误假设难回滚，writeup 需事后补写。
+- 在低分值或超纲题上死磕，缺少显式止损。
+- 多方向并发时，扫描/爆破类工具耗尽额度或本地资源。
+- 模型 429、超时、异常响应导致流程卡死。
+- 平台 token、靶场密码、API Key 可能进入 prompt、日志或工具输出。
+- 中间文件、journal、输出缺少契约校验，失败后难以恢复。
+- OpenCode 1.x / 2.x 配置语义不兼容，模型与权限字段写错会导致静默失效或启动失败。
+
+## 3. 产品目标与成功指标
+
+### 3.1 总目标
+
+让 CTF Agent Skill 在真实比赛场景中具备：分诊路由、事实可追溯、时间可控、工程稳定、结果可验收，并完整适配 OpenCode 2.x + DeepSeek。
+
+### 3.2 成功指标
+
+| 指标 | 目标 |
+|---|---|
+| 单题流程可导出 Fact Graph + writeup | ≥ 90% 成功流程 |
+| 超时题目按规则切换/放弃并记录原因 | 100% |
+| 并发任务因资源争抢失败率 | 下降 ≥ 50% |
+| 模型 429/异常自动冷却或切换成功率 | ≥ 95% |
+| 凭据进入 prompt/日志/工具输出/导出文件 | 0 |
+| 目录契约校验通过率 | ≥ 95% |
+| `check_solve.py --during-contest --strict-graph --strict-creds` 通过率 | ≥ 95% |
+
+## 4. 用户与核心场景
+
+目标用户：CTF 选手、Skill/Agent 开发者、赛事运营/教练。
+
+核心场景：
+
+- **单题解题**：分诊 → 加载单一专项 Skill → 工具执行 → 记录 Fact → 校验 → 导出 writeup。
+- **多题并发**：方向配额调度，超时止损。
+- **错误回滚**：invalidate 错误 fact，下游自动 `needs_recheck`，可 rollback。
+- **异常恢复**：429 冷却/切换备用模型，从 checkpoint 继续。
+- **复盘导出**：从 Fact Graph 和 journal 生成可追溯 writeup。
+
+## 5. 范围与非目标
+
+### 5.1 范围
+
+- OpenCode Skill 分诊路由与专项 Skill 动态加载。
+- Fact Graph 数据模型、Subagent 上下文隔离与文件持久化。
+- 外部 Timebox、放弃规则、任务状态机。
+- 方向并发配额与调度。
+- DeepSeek 快/慢模型分工、测活、429 冷却、备用切换。
+- 凭据隔离与日志脱敏。
+- 目录契约、journal、STATE 与代码层校验脚本。
+- 自定义 Tool / 本地脚本加速与事件驱动。
+- 可观测性与回放基础能力。
+
+### 5.2 非目标
+
+- 不实现比赛平台、靶场或题目托管。
+- 不训练模型。
+- 不承诺自动提交 flag（P2 评估）。
+- 不复制参考项目代码，仅借鉴设计模式；不直接移植 DSH 专有插件（`cordis.patch.yml`、DSH `tools.guard()` 等），对应能力用 OpenCode 原生机制重建。
+- 不依赖 DeepSeek strict 模式作为核心校验手段。
+- 不引入 Rust 原生内核、WSL/SSH 算力联动、网盘识别、docx/PDF 导出等 vanguard 扩展能力（列后续版本评估）。
+
+## 6. 总体架构与适配原则
+
+```text
+外部调度器
+  ├─ Timebox / 并发配额 / 方向队列
+  ├─ DeepSeek Probe / 429 冷却 / 备用切换
+  └─ 消费 state/events.jsonl（P2，可选）或 journal.md 推进状态机
+        │
+        ▼
+OpenCode
+  ├─ 薄分诊 Primary Agent（ctf-leader）
+  ├─ 分诊路由 Skill（ctf-orchestrator）+ 按方向拆分的 SKILL.md（按需加载，一次一个）
+  ├─ Subagent（ctf-*，独立会话，隔离探索噪音）
+  ├─ Permission（凭据文件 deny，高危工具 ask/deny）
+  ├─ 自定义 Tool / MCP Tool / 本地脚本（本地加速）
+  └─ Session 持久化 + checkpoint 恢复
+        │
+        ▼
+Workspace 契约（solves/<题目名>/）
+  ├─ 00-brief.md / journal.md / state/latest.md
+  ├─ facts/（typed fact + index.json）
+  ├─ artifacts/ / work/ / scripts/
+  ├─ flag.txt / submission.md
+  └─ scripts/check_solve.py 代码层校验
+```
+
+适配原则：
+
+1. **分诊按需加载**：分诊阶段只加载 `ctf-orchestrator` 路由表；未调用的专业 Skill 不进入上下文。自解时再加载恰好一个专业 Skill；派 lane 时主 agent 不加载专业 Skill，由 lane 读取对应 topic。
+2. **Fact Graph 落盘**：事实落 `facts/`，不靠模型记忆；Subagent 独立会话避免污染主上下文；主 agent 是 `facts/`、`journal.md`、`state/` 的唯一写入者。
+3. **调度在外部**：Timebox 和并发配额由外部调度器控制，不在 Agent 内计时。
+4. **缓存友好**：DeepSeek 前缀缓存只对固定前缀有效。system prompt、Skill 定义、AGENTS.md 保持稳定；同一会话内锁定同一模型；跨模型分工通过 per-agent `model` 完成，不期望动态尾部（facts/journal）命中缓存。
+5. **硬约束在代码层**：OpenCode 工具 JSON Schema 只是建议；Fact 字段完整性、枚举、引用、timebox 开关、凭据扫描、契约校验全部由 `scripts/` 与 `check_solve.py` 校验。
+6. **版本隔离**：OpenCode 1.x 与 2.x 配置不混写、不共用；配置文件由 `scripts/setup.sh` 按主版本生成。
+
+## 7. 功能需求
+
+### 7.1 分诊路由与 Skill 按需加载（P0）
+
+- **描述**：薄分诊 Agent 识别题目方向、附件特征和初始置信度，路由到 Web/Pwn/Reverse/Crypto/Forensics/Misc 等专项 Skill；一次只加载一个专业 Skill。
+- **适配要点**：
+  - 专项知识拆为 `.opencode/skills/ctf-<方向>/SKILL.md`（OpenCode 2.x 的 Skill ID 由路径决定，`name` 仅显示名）；路由表位于 `ctf-orchestrator`。
+  - 分诊 Agent 只含路由表、输出格式、低置信度回退规则，不携带专项知识。
+  - 路由决策写入 `journal.md` 四字段块，并可用 `state/decisions.md` 记录调度动作。
+- **验收**：给定题目描述与附件生成路由结果；上下文只含当前专项 Skill；路由决策可追溯。
+
+### 7.2 Fact Graph 与 Subagent 隔离（P0）
+
+- **描述**：以 typed fact 记录解题事实，支持 add / invalidate / recheck / checkpoint / rollback。
+- **最小字段（与 `scripts/factgraph.py` 现行 schema 对齐）**：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | `<type>-<seq>`，如 `vuln-003` |
+| `type` | fact 类型，可扩展 |
+| `title` / `summary` | 检索层摘要，必填 |
+| `doc` | 正文，≤ 4096 字节；长证据放 `refs` 指向 `artifacts/` |
+| `refs` | 证据路径数组 |
+| `confidence` | `{ "level": "high\|medium\|low", "basis": "direct_exec\|external\|inference" }` |
+| `parent_ids` | 依赖的上游 fact id 数组 |
+| `tags` | 分类/家族标签 |
+| `status` | `active \| invalidated \| superseded \| needs_recheck` |
+| `created_by` / `created_at` / `updated_at` | 审计字段 |
+
+- **适配要点**：
+  - revision 记录在 `state/revision-*.md`；checkpoint 写入 `state/checkpoint-*.md`；rollback 从快照覆盖并重派 Subagent。
+  - invalidate 后依赖下游自动标记 `needs_recheck`；`factgraph.py check` 校验 schema、引用与状态枚举。
+  - 每个方向或验证子任务开 Subagent，独立会话；lane 只写 `artifacts/` 与 `work/`，通过 FACT 块回传，由主 agent 落盘。lane mission 由 `scripts/mission.py` 渲染（含 STATE+graph、SCOPE、REVISION ORDER、家族简报）。
+- **验收**：错误假设可回滚；下游自动标记；可导出 JSON 与 writeup 草稿。
+
+### 7.3 时间盒与放弃规则（P0）
+
+- **描述**：全局、题目级、方向级三级 timebox；支持最大工具调用次数和重试次数；触发后强制切换或放弃并记录原因。
+- **适配要点**：
+  - 默认阈值（`ctf.config.json`）：分诊 ≤ 3 分钟；单条假设 lane ≤ 3 分钟；easy/medium 总预算 20 分钟；hard 40 分钟。
+  - 调度决策阈值：`t+10m` 开第二 lane，`t+20m` 升强档，`t+30m` park / 第二次路径级回滚直接 park，`t+45m` park。
+  - 外部调度器用 wall-clock 控制 `opencode run` / session；超时终止 session，从 checkpoint 恢复或放弃。
+  - 放弃原因枚举：超时、缺少附件、疑似非预期解、方向误判、工具不可用、低置信度。
+- **验收**：超时任务不继续消耗资源；放弃原因进入 journal 和最终报告。
+
+### 7.4 目录契约与代码层校验（P0）
+
+- **描述**：定义 workspace 目录契约，关键节点运行校验脚本，失败阻断导出。
+- **最小契约（现行 `solves/<题目名>/` 契约，`solves_dir` 可配置）**：
+  - `00-brief.md`、`journal.md`（四字段块：现象/判断/动作/结果）
+  - `facts/`（`<type>-<seq>.json` + `index.json`）
+  - `state/latest.md`（≤ 150 行）、`scope.md`、`decisions.md`、`checkpoint-*.md`、`revision-*.md`
+  - `flag.txt`（单行）、`submission.md`
+  - `artifacts/`、`work/`、`scripts/`
+  - 赛后 `README.md`（比赛期禁止创建）
+- **校验项**：文件存在性、journal 四字段完整性、fact schema、revision 覆盖、STATE 行数、facts 活跃数（≤ 60）、fact doc 字节数（≤ 4096）、未脱敏凭据扫描。
+- **适配要点**：Fact 字段完整性、confidence/basis/status 枚举、工具参数关键约束全部由代码层校验，不押 DeepSeek strict；`scripts/check_solve.py --during-contest --strict-graph --strict-creds` 作为导出门禁。
+- **验收**：`check_solve.py` 返回 0/非 0；失败时阻断导出并给出修复建议。
+
+### 7.5 并发调度与方向配额（P1）
+
+- **描述**：方向级并发上限、工具调用配额、优先级队列，避免单一方向饿死其他任务。
+- **适配要点**：
+  - 外部调度器维护方向队列与配额（对应 vanguard 的按方向容器配额 `categoryQuotaLimits` 思路）。
+  - OpenCode 侧限制：总 lane ≤ 4（含工具 lane），假设 lane ≤ 3；子代理一律快档；`experimental.subagent_depth` 默认 1，确需嵌套时 ≤ 3，防止递归派生耗尽配额。
+  - 高危工具与凭据文件在 `permissions` 层设为 ask/deny。
+  - 爆破/字典/反复重连不派 agent：写成 `scripts/` 下脚本，后台 shell 跑，读日志。
+- **验收**：多方向并发无长期饥饿；配额可配置；调度日志可查。
+
+### 7.6 模型测活与容灾（P1）
+
+- **描述**：启动前/周期性质检 DeepSeek 端点，解析 429 冷却，自动切换备用模型或暂停派发。
+- **适配要点**：
+  - OpenCode 模型分工使用 per-agent `model: "provider/model#variant"`（agent frontmatter 或 2.x 配置 `agents.<name>.model`）：主力模型负责解题/主控，快档模型负责分诊、摘要与工具 lane；不依赖 legacy `small_model`（2.x 兼容层仅将其规范化为标题模型参考）。
+  - 会话内默认锁定同一模型以保证前缀缓存；跨 agent 分工时各自前缀保持稳定；模型切换记录写入 `state/decisions.md` / `journal.md`。
+  - 真正的 probe、429 解析、冷却、切换由外部调度器实现；Session 持久化 + checkpoint 保证恢复。
+  - 参考项目差异：vanguard 实际采用单模型锁定 + 测活/冷却/切换；本 PRD 的双模型分工属于 OpenCode 侧适配，不归因于 vanguard。
+- **验收**：主模型 429 时自动冷却/切换，任务不卡死；切换记录可查。
+
+### 7.7 凭据隔离与日志脱敏（P1）
+
+- **描述**：平台 token、靶场密码、API Key 不进入 prompt、工具输出、日志和导出文件。
+- **适配要点**：
+  - 凭据通过环境变量或 OpenCode auth 注入；`permissions` 对 `.env`、`.env.*`、`auth.json`、`service.json`、`*.enc.json`、凭据密钥文件设为 deny。
+  - 工具封装层 guard：禁止读取/输出凭据文件，禁止绕过平台接口；对应 vanguard 的 `tools.guard()` 硬边界思路。
+  - 导出前扫描疑似凭据并阻断；`check_solve.py` 对 journal/facts/submission 做凭据模式扫描。
+  - P2 评估：如 OpenCode 侧有稳定加密托管能力，可借鉴 vanguard 的 AES-256-GCM 凭据库 + 内存态 auth（不直接移植 DSH 实现）。
+- **验收**：测试凭据不出现在任何 prompt、日志、fact、writeup 中。
+
+### 7.8 本地加速与事件驱动（P2）
+
+- **描述**：高频确定性操作下沉本地；用事件驱动状态机，减少 LLM 轮询。
+- **适配要点**：
+  - 编码解码、哈希、正则提取、文件指纹、批量扫描等写成 `scripts/`、OpenCode 自定义 Tool 或 MCP Tool；对应 vanguard 的 `ctfkit` / `lattice_math` / Rust 核心，但本版本不引入 Rust 依赖。
+  - 事件源：`journal.md` 为人类可读主记录；P2 落地 `state/events.jsonl` 追加式事件流，字段 `ts、task_id、event、actor、payload、status`，事件类型包括 `tool_done`、`timeout`、`error`、`rate_limit`、`checkpoint`；外部调度器消费该事件流。该扩展不改变现行 `journal.md` 契约。
+- **验收**：高频操作不占用 LLM 往返；事件可回放。
+
+### 7.9 可观测性与回放（P2）
+
+- **描述**：记录任务 trace、工具调用、模型切换、调度等待、fact 变更，支持复盘和回放。
+- **适配要点**：以 `journal.md`、`state/decisions.md`、`state/events.jsonl`、`facts/` 与 `state/revision-*.md` 组合重建关键决策链；外部调度器日志保留 task_id。
+- **验收**：给定 task_id 可重建关键决策链；可导出复盘报告。
+
+## 8. 数据与契约
+
+### 8.1 Workspace 目录契约
+
+```text
+solves/<题目名>/                 # ctf.config.json.solves_dir 可配置；调度器可映射为 workspace/<task_id>/
+├── 00-brief.md
+├── journal.md                  # 四字段块：现象 / 判断 / 动作 / 结果
+├── facts/
+│   ├── index.json              # 只放 title/summary 检索层
+│   └── <type>-<seq>.json       # typed fact，doc ≤ 4 KB，长证据用 refs
+├── state/
+│   ├── latest.md               # 已验证 / 已排除 / 待定 / 下一步，≤ 150 行
+│   ├── checkpoint-*.md
+│   ├── scope.md
+│   ├── decisions.md
+│   ├── revision-*.md
+│   └── events.jsonl            # P2 扩展（可选）
+├── flag.txt                    # 单行 flag
+├── submission.md               # 比赛期 WP（唯一验收文件）
+├── artifacts/                  # 原始产物
+├── work/                       # 临时区
+└── scripts/                    # 可复跑脚本
+```
+
+### 8.2 Journal 契约
+
+- 每个有实质动作的步骤追加一个四字段块：现象 / 判断 / 动作 / 结果。
+- 事件流扩展（P2）：`ts、task_id、event、actor、payload、status`。
+
+### 8.3 Fact 操作与状态
+
+- 操作：`add`、`invalidate`、`recheck`、`checkpoint`、`rollback`（由 `scripts/factgraph.py` 提供）。
+- 状态流转：`active → invalidated / superseded`；上游失效时下游标记 `needs_recheck`，复核后 `keep | drop`。
+- 写入者唯一：主 agent 写 `journal.md`、`flag.txt`、`submission.md`、`facts/`、`state/`；子代理只写 `artifacts/` 和 `work/`。
+
+## 9. 核心流程
+
+```text
+题目输入
+  → 分诊路由（方向/置信度/依据）写入 journal.md / decisions.md
+  → scripts/new_solve.py 创建 solves/<题目名>/ 与契约文件
+  → 加载单一专项 Skill（或派 lane，由 lane 读取 topic）
+  → 外部 Timebox 启动
+  → Subagent / 工具执行 / 本地加速
+  → 写 Fact Graph、journal.md、state/
+  → 异常：429 → 冷却/切换；超时 → 止损；假设错误 → invalidate/recheck
+  → checkpoint
+  → python3 scripts/check_solve.py solves/<题目名> --during-contest --strict-graph --strict-creds
+  → 输出 flag.txt / submission.md / 复盘报告
+```
+
+## 10. 参考项目对照与能力映射
+
+### 10.1 vanguard-ctf-dsh → 本 PRD
+
+| vanguard 能力 | 本 PRD 对应 | 采用方式 |
+|---|---|---|
+| 按方向容器配额 `categoryQuotaLimits` | §7.5 方向配额 | 借鉴思路，外部调度器实现 |
+| 6 层防环境争抢调度 | §7.5 + §7.7 + §11 | 部分采纳：permission + 调度器 + 进程隔离重建 |
+| 模型真实测活、思考等级、429 冷却、备用切换 | §7.6 | 借鉴；外部调度器实现，OpenCode 侧只配 per-agent model |
+| 单模型全程锁定、99.6% KV 缓存命中实践 | §6 缓存原则、§7.6 | 借鉴：会话内锁模型、稳定前缀 |
+| AES-256-GCM 凭据库、内存态 auth、`tools.guard()` | §7.7 | 部分采纳：env/auth + `permissions` deny + 工具 guard；加密 vault 列 P2 评估 |
+| Rust 原生核心、`ctfkit` 42 子命令、`lattice_math` 32 子命令 | §7.8 | 借鉴：本地脚本/自定义 Tool/MCP；不引入 Rust 依赖 |
+| SSE 事件驱动 + `?rev=` 增量同步 | §7.8 / §7.9 | 改造为 `state/events.jsonl` 事件流（P2）+ journal 记录 |
+| 只读在线环境同步、WSL/SSH 算力联动、24 类网盘识别、docx/PDF 导出、13 方向覆盖 | — | 2.0 范围外，列后续版本评估 |
+| MCP eager 工具与单题一 Agent 不限并发 | §7.1 / §7.5 / §7.8 | 借鉴为按需 Skill + lane 配额（总 lane ≤ 4） |
+
+### 10.2 FlagLane（现有实现）→ 本 PRD
+
+| 现有实现 | 本 PRD 对应 |
+|---|---|
+| `.opencode/agents/ctf-leader.md` + `ctf-*` subagents | §7.1 / §7.2 薄分诊与 Subagent 隔离 |
+| `.opencode/skills/ctf-orchestrator` / `ctf-speedrun` / `ctf-solve-teach` / `ctf-writeup` | §7.1 / §7.3 / §7.4 / §9 |
+| `scripts/factgraph.py` + `facts/` + `state/` | §7.2 / §8 事实与修订 |
+| `scripts/new_solve.py` / `mission.py` / `check_solve.py` | §7.4 / §8 目录契约与校验 |
+| `ctf.config.json` | §7.3 / §7.5 时间盒与配额默认值 |
+| `journal.md` 四字段 + `submission.md` | §7.4 / §8 / §9 记录与 WP |
+
+## 11. 配置与集成要点
+
+- **OpenCode 2.x 配置基线（示意，实际由 `scripts/setup.sh` 按主版本生成）**：
+
+```jsonc
+// .opencode/opencode.json（2.x）
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "ctf-leader",
+  "permissions": [
+    { "action": "skill",    "resource": "*",     "effect": "ask"   },
+    { "action": "skill",    "resource": "ctf-*", "effect": "allow" },
+    { "action": "subagent", "resource": "ctf-*", "effect": "allow" }
+  ],
+  "experimental": { "subagent_depth": 1 }
+}
+```
+
+- **provider 白名单**：2.x 优先用 `permissions` 的 `provider.use`（兼容层会把 `enabled_providers` / `disabled_providers` 规范化为相同效果）；1.x 用 `enabled_providers` / `disabled_providers`。
+- **模型分工**：在 `.opencode/agents/*.md` frontmatter 或 2.x 配置 `agents.<name>.model` 指定 `provider/model#variant`；不要用 legacy `small_model` 承担分诊/摘要/journal 路由。
+- **Permission**：`.env`、`.env.*`、`auth.json`、`service.json`、`*.enc.json` 及凭据文件 deny；高危 bash/扫描工具 ask 或 deny。
+- **嵌套深度**：`experimental.subagent_depth` 默认 1；确需嵌套时 ≤ 3。
+- **专项 Skill**：`.opencode/skills/ctf-<方向>/SKILL.md`。
+- **本地加速**：`scripts/` / 自定义 Tool / MCP Tool；外部调度器负责 Timebox、配额、Probe、429。
+- **事件源与门禁**：`journal.md` 为主记录，`state/events.jsonl` 为 P2 扩展；`scripts/check_solve.py` 作为导出闸门。
+- **版本规则**：1.x / 2.x 配置不混写；同一机器同时存在多套 opencode 时，配置以 `prd-v2.md` §3 兼容矩阵与 `setup.sh` 探测结果为准；锁定基线版本并回归测试。
+
+## 12. 非功能需求
+
+| 类别 | 要求 |
+|---|---|
+| 可恢复性 | 任意关键节点可 checkpoint/rollback |
+| 安全性 | 凭据零明文进入上下文；日志脱敏；导出扫描 |
+| 可配置性 | 路由表、配额、timebox、模型列表可配置 |
+| 可观测性 | 关键事件结构化日志 |
+| 兼容性 | 不绑定单一模型供应商；支持备用端点；OpenCode 1.x/2.x 配置隔离 |
+| 性能 | 高频操作本地化，减少 LLM 往返；稳定前缀提升缓存命中 |
+| 可维护性 | 契约校验脚本可回归测试（`tests/`） |
+
+## 13. 验收标准
+
+- 单题流程生成 `facts/`、`state/latest.md`、`journal.md`、`submission.md` 草稿。
+- 错误 fact 可 invalidate，下游自动 `needs_recheck`，可 rollback。
+- 超时任务按规则切换/放弃并记录原因。
+- 多方向并发配额生效，无方向长期饥饿。
+- 主模型 429 时自动冷却/切换，任务可恢复。
+- 测试凭据不出现在 prompt、日志、fact、writeup 中。
+- 契约校验失败阻断导出并给出修复建议。
+- 关键事件可回放，能重建决策链。
+- 分诊后上下文只加载一个专项 Skill。
+- 硬约束由代码层校验，不依赖 DeepSeek strict。
+- `python3 scripts/check_solve.py solves/<题目名> --during-contest --strict-graph --strict-creds` 通过。
+
+## 14. 里程碑
+
+| 阶段 | 内容 | 产出 |
+|---|---|---|
+| M0 | 需求确认、Fact Schema、目录契约、OpenCode 2.x 配置基线 | PRD + 契约 + 配置骨架（当前已有基础） |
+| M1 | 分诊路由 + Fact Graph + 外部 Timebox + 契约校验 | 单题可追溯解题闭环（FlagLane 已覆盖主体，补齐外部调度） |
+| M2 | 方向配额 + DeepSeek 快/慢模型/测活/429 + 凭据隔离 | 并发与稳定性提升 |
+| M3 | 本地 Tool 加速 + `state/events.jsonl` 事件驱动 + 回放 | 可复盘、可扩展 |
+
+## 15. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| 路由误判 | 低置信度先轻量探测；支持多标签与人工覆盖 |
+| Fact Graph 过重 | 最小 schema 起步，只记录关键结论与依赖 |
+| 过度工程 | P0 先跑通单题闭环，P1/P2 渐进 |
+| 凭据泄露 | permissions deny + 工具 guard + 导出扫描 + 测试用例 |
+| 模型切换不稳定 | 外部 probe + 429 冷却 + 可配置备用列表 |
+| 双模型分工破坏前缀缓存 | 会话内锁定模型；per-agent 配置；固定 system/Skill/AGENTS 前缀 |
+| 契约过严影响体验 | 校验分阻断项/警告项 |
+| DeepSeek schema 约束不足 | 核心校验全部代码层实现，不押 strict |
+| OpenCode 版本差异 | `setup.sh` 按版本生成配置；锁定基线版本并回归测试 |
+| 参考项目绑定 DSH | 只借鉴设计模式；DSH 专有能力用 OpenCode 原生机制重建或列范围外 |
+
+## 16. 开放问题
+
+- 是否支持自动提交 flag？建议 P2 评估。
+- Fact Graph 是否需要可视化 UI？建议先 JSON + 文本导出。
+- 专项 Skill 路由表由谁维护？建议配置化 + 版本管理。
+- 本地加速是否必须 Rust？结论：2.0 不引入 Rust，先用脚本/自定义 Tool/MCP，按瓶颈决定。
+- DeepSeek 模型名与端点以实际可用为准，需在 M0 锁定并在 `env-report.md` 记录。
+- OpenCode `permissions` / `experimental.subagent_depth` 字段需按目标版本（当前 2.6.7，历史基线 2.3.2）做一次基线验证。
+- P2 是否引入本地 AES-256-GCM 凭据 vault（借鉴 vanguard）及其与 OpenCode auth 的集成方式。
+
+## 17. 结论
+
+本 PRD 的落地顺序是：M1 先跑通“分诊 + Fact Graph + 外部 Timebox + 代码层契约校验”的单题闭环，再叠加 M2 的并发配额、DeepSeek 快/慢模型容灾和凭据隔离，最后用 M3 的本地 Tool 与事件驱动提升效率和可复盘性。
+
+适配 OpenCode + DeepSeek 的关键不是换模型，而是：把硬约束放在代码层、把调度放在外部、把上下文隔离交给 OpenCode 原生 Skill/Subagent、把缓存友好性留给稳定前缀。
+
+## 附录：v1.0 → v1.1 主要修订
+
+- 明确参考来源与许可：vanguard-ctf-dsh（MIT，上游 CarpSec/awesome_dshCTF）；FlagLane 改为“本项目现有实现”，不再作为不可核实的外部项目。
+- 目录契约由 `workspace/<task_id>/`（STATE.md / journal.jsonl / facts.json）对齐为现行 `solves/<题目名>/`（facts/、state/、journal.md、00-brief.md、submission.md 等），并说明调度器可映射为 workspace。
+- Fact schema 对齐 `scripts/factgraph.py`：`title/summary/doc/refs/confidence{level,basis}/parent_ids/status` 等字段与真实枚举值。
+- 修正 OpenCode 2.x 配置字段：`permissions` 数组、per-agent `model`、`experimental.subagent_depth`；明确 `small_model` 为 legacy，不承担分诊/摘要/journal 路由。
+- 增加 §10 参考项目能力映射表与范围裁剪说明；补齐 vanguard 的 6 层防争抢、凭据 vault、本地加速等对照。
+- 明确单模型/前缀缓存与双模型分工的边界，避免与 vanguard 实践混淆。
+- 事件流改为 P2 的 `state/events.jsonl` 扩展，不破坏现行 `journal.md` 契约。

@@ -4,7 +4,7 @@
 
 ## 本次运行参数（进 Kali 后先填）
 
-- opencode 版本：`v2.3.2`
+- opencode 版本：`v2.6.7`
 - 配置语法：`V2`（见 PRD §3）
 - 主力模型：`opencode/deepseek-v4.1-flash-free`
 - 快档：`#low`　　慢档：`#max`
@@ -20,7 +20,7 @@ solves/<题目名>/
 ├── 00-brief.md      情报卡
 ├── journal.md       四字段日志，append-only（给人看，writeup 用）
 ├── facts/           typed fact：<type>-<seq>.json + index.json（主 agent 唯一写入）
-├── state/           latest.md / checkpoint-*.md / scope.md / decisions.md / revision-*.md
+├── state/           latest.md / checkpoint-*.md / scope.md / decisions.md / revision-*.md / events.jsonl（P2）
 ├── flag.txt         单行 flag
 ├── submission.md    比赛期 WP（唯一验收文件）
 ├── README.md        赛后复盘（比赛期禁止创建）
@@ -33,6 +33,7 @@ solves/<题目名>/
   子代理只写 `artifacts/` 和 `work/`，事实以 `FACT` 块回传。
 - `facts/` 的 `doc` ≤4 KB，长证据放 `refs` 指向 `artifacts/`；`index.json` 只放 title/summary 层。
 - 所有中间产物必须落在题目目录内。cwd 里出现 `out.png`、`tmp.zip` 之类即为违规。
+- **答案形状闸门**：写 `flag.txt` 前必须核对 `00-brief.md` 的 `flag 格式` 与题目要求；候选不匹配（如题面要 `NSSCTF{...}` 却找到 `flag{...}`）不得写入 `flag.txt` 或宣称解出，只能记为低/中置信候选 fact 并继续排查。
 
 ## 知识层（vendor skill）
 
@@ -122,6 +123,14 @@ solves/<题目名>/
 - 子代理一律用**快档**，永不升级。
 - 任何版本都**没有中止子代理的 API**。停止 = 不再消费其结果 + 在 journal 记放弃理由。
 - 爆破/字典/反复重连不派 agent：写成 scripts/ 下脚本，后台 shell 跑，读日志。
+- **多题必须并行**：一题一个 lane，拿到地址/附件后先并行探活再同时派发（不要串行做完一题再下一题）；
+  题型→agent：pwn→ctf-pwn，图片/流量/取证→ctf-forensics，zip/misc→ctf-misc，web→ctf-web，crypto→ctf-crypto，rev→ctf-rev。
+- **主 AI 复核（子代理写完必检，不直接采信）**：
+  1. 复跑子代理的复现脚本，并换 cwd（如 `/tmp`）再跑一次，确认可重复；
+  2. 核对 flag 形状闸门（对照 00-brief.md 的格式）；
+  3. 查证据链：偏移/哈希/常数是否来自 `artifacts/` 解析而非手抄，脚本有无硬编码 flag 或绕过路径；
+  4. 通过后**才**由主 agent 落 `facts/`、`flag.txt`、`submission.md`、`state/latest.md`，跑 `check_solve.py`；
+     不通过退回 lane 复核或主 agent 重做，并在 `journal.md` 记四字段块。
 
 ## 模型升级
 
@@ -172,13 +181,23 @@ solves/<题目名>/
 结果：
 ```
 
-定稿前跑 `python3 scripts/check_solve.py solves/<题目名> --during-contest --strict-graph`。
+定稿前跑 `python3 scripts/check_solve.py solves/<题目名> --during-contest --strict-graph --strict-creds`（凭据扫描默认仅告警，加 `--strict-creds` 阻断导出）。
 旧题（无 `facts/`、`state/`）不加 `--strict-graph`，只报 WARN。
 
 每道题结束时（flag 确认后立刻）运行用户指令 **`/wrap`**：把本次踩坑压成一行一条写进
 `solves/INDEX.md` 的坑库，原文 gzip 归档到 `solves/_archive/`。只归档坑，不归档题目信息。
 机械侧唯一写者是 `scripts/index_pitfalls.py`（去重、上限 60、gzip），自检
 `python3 scripts/index_pitfalls.py --selftest`。
+
+## 汇报顺序（硬规则）
+
+- **探活前置**：拿到全部地址/附件后第一步先跑探活（TCP connect + 超时，地址一起并行测）。
+  任何一条失败**立刻**在工作区里报 `⚠ <host:port> 拒连（<原因>）`，并继续处理其他题；
+  不得把拒连信息拖到最后总结里。
+- **flag 前置**：一旦 flag 确认（主 AI 复核通过），回复**第一行**单独写 `FLAG: <flag>`，
+  多题逐行 `题目 → flag`，再写收尾记录；比赛期抢时间，不要等 `/wrap` 或 `check_solve` 完才报。
+- 未出/被拒连的题在开头单独标一行「未出：<题目>（<原因>）」，不埋在长文里。
+- 探活仍失败时，把「需要重开实例 / 提供题名或附件」作为待用户确认项放在当轮回复最前面。
 
 ## 安全边界
 

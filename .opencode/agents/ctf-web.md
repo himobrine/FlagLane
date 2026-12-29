@@ -2,10 +2,8 @@
 description: Web exploitation specialist for CTF — SQLi, XSS, SSTI, SSRF, JWT, auth bypass, file upload, deserialization. Use when the target is an HTTP app, API, browser client, or template engine.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   webfetch: allow
   task: deny

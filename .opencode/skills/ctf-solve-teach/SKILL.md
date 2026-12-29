@@ -64,8 +64,21 @@ agent. Do not duplicate one into the other.
   verbatim.
 - Search from `facts/index.json` (title + summary); open `doc` only on a hit.
 
+## Flag candidate rule
+
+Finding a flag-shaped string is **not** the answer. Before writing `flag.txt`, compare the
+candidate with `00-brief.md`'s `flag 格式` and the challenge's required answer shape.
+
+- If they match: write the fact/flag with the evidence command.
+- If they do not match (for example the brief asks for `NSSCTF{db#table#column}` while
+  the artifact contains `flag{...}`), record the string as a low/medium `flag` candidate
+  fact and keep solving for the required fields. Never write a mismatched value to
+  `flag.txt`.
+- If the format is blank or `unknown`, do not claim solved until it is confirmed.
+
 ## What must be recorded
 
+- the challenge's declared flag format / answer shape and why the final candidate matches it;
 - the command that produced the flag, verbatim;
 - the parse step that reads big numbers/offsets from `artifacts/` plus the invariant assertions
   used before running the attack (`c < n`, `n % p == 0`, `offset < size`, …);

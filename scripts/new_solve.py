@@ -19,7 +19,7 @@ BRIEF = """# {name}
 - 来源 / 赛事：
 - 分类：{category}
 - 分值 / 难度：
-- flag 格式：
+- flag 格式：unknown
 - 附件：{src_note}
 - 时间预算：easy/medium 20 min，hard 40 min
 - 家族 tags：{family}
@@ -198,6 +198,18 @@ def main() -> int:
     if not solve_py.exists():
         solve_py.write_text(SOLVE_PY, encoding="utf-8")
         solve_py.chmod(0o755)
+
+    try:
+        import events as events_mod
+
+        events_mod.emit_event(
+            dest,
+            "init",
+            actor="leader",
+            payload={"category": args.category, "family": args.family},
+        )
+    except Exception:
+        pass
 
     print(f"[OK] 工作区：{dest}")
     print("     下一步：写 00-brief.md + state/scope.md，然后开始 triage，每步追加 journal.md 四字段")

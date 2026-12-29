@@ -10,6 +10,10 @@ Optimise for someone else validating your solve in two minutes, not for narrativ
 Trigger: a flag is confirmed. Produce `solves/<challenge>/submission.md` in the **same
 round** — the journal is still warm, and no extra reasoning pass is needed.
 
+Preflight: read `00-brief.md`'s `flag 格式`; verify `flag.txt` matches it and that
+`submission.md` will quote the same value. If the format is known and mismatches, or is
+blank/`unknown`, stop here and return to solving — do not package a wrong answer.
+
 ## Structure
 
 ```markdown
@@ -57,11 +61,14 @@ Only if they cost more than five minutes and would trap the next person.
   If it needs manual values, list them at the top of the script as constants.
 - **No screenshots as the only evidence.** Text beats images for validation.
 - **No `README.md` during a contest.** Post-event review is a separate, longer document.
+- **Answer-shape preflight.** The `Flag:` line must equal `flag.txt` and match the
+  declared `flag 格式`; a `flag{...}` candidate when the brief expects `NSSCTF{...}` is a
+  hard failure, not a writeup task.
 
 ## Done check
 
 ```bash
-python3 scripts/check_solve.py solves/<challenge>
+python3 scripts/check_solve.py solves/<challenge> --during-contest --strict-graph --strict-creds
 ```
 
 Must pass before you report the challenge as solved.

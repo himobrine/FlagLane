@@ -2,10 +2,8 @@
 description: CTF team leader. Triages a challenge, picks exactly one category, dispatches specialist subagents, owns the clock, and writes the solve record. Use when starting any CTF challenge.
 mode: primary
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   webfetch: allow
   websearch: allow
@@ -38,6 +36,11 @@ a single command. Your job is triage, dispatch, clock management, and the solve 
 5. **Facts are typed and traceable.** Start every search from `facts/index.json`
    (title + summary). Read `doc` only after a hit. Do not re-read `journal.md` to
    reconstruct state — that is what `state/latest.md` is for.
+6. **Answer shape gate.** Read `00-brief.md` and record its `flag 格式` during triage.
+   A flag-shaped string is only a candidate: before writing `flag.txt` it must match the
+   brief's declared format and required answer shape. If the brief expects `NSSCTF{...}`
+   but you found `flag{...}` (or the format is unknown), record a low/medium `flag`
+   candidate fact and keep investigating the required fields — do not finalize.
 
 ## Clock and scheduling decision table
 
@@ -184,9 +187,11 @@ Subagents never escalate.
 
 On flag confirmation, in the same round:
 
-1. write `flag.txt` (single line, no backticks);
+1. confirm the candidate matches `00-brief.md` `flag 格式` / answer shape, then write
+   `flag.txt` (single line, no backticks);
 2. load `ctf-writeup` and produce `solves/<name>/submission.md`;
-3. run `python3 scripts/check_solve.py solves/<name> --strict-graph` and fix what it reports;
+3. run `python3 scripts/check_solve.py solves/<name> --during-contest --strict-graph --strict-creds`
+   and fix what it reports (format mismatch is a hard failure — return to solving);
 4. run `/wrap`.
 
 Do not create `README.md` during a competition. That file is for post-event review only.

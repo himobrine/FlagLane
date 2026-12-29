@@ -68,6 +68,18 @@ class FactError(Exception):
 # --------------------------------------------------------------------------- io
 
 
+def _emit_event(solve: Path, event: str, payload: dict, status: str = "ok") -> None:
+    """Best-effort structured event; never break the fact graph on logging errors."""
+    try:
+        import events as events_mod
+
+        events_mod.emit_event(
+            solve, event, actor="leader", payload=payload, status=status
+        )
+    except Exception:
+        pass
+
+
 def facts_dir(solve: Path) -> Path:
     return solve / "facts"
 
@@ -308,6 +320,7 @@ def add_fact(
     }
     save_fact(solve, fact)
     rebuild_index(solve)
+    _emit_event(solve, "fact_added", {"fact_id": fid, "type": fact_type})
     return fact
 
 
@@ -358,6 +371,11 @@ def invalidate_fact(
     for fid in affected:
         save_fact(solve, facts[fid])
     rebuild_index(solve, facts)
+    _emit_event(
+        solve,
+        "fact_invalidated",
+        {"fact_id": fact_id, "revision": revision.name, "affected": affected},
+    )
     return revision, affected
 
 
@@ -386,6 +404,7 @@ def recheck_fact(
         fact["updated_at"] = now_iso()
         save_fact(solve, fact)
         rebuild_index(solve, facts)
+        _emit_event(solve, "fact_rechecked", {"fact_id": fact_id, "verdict": "keep"})
         return "keep", None
     # drop == the downstream fact is wrong too: persist the verdict, then cascade.
     save_fact(solve, fact)
@@ -397,6 +416,7 @@ def recheck_fact(
         by=by,
         confidence_after="low",
     )
+    _emit_event(solve, "fact_rechecked", {"fact_id": fact_id, "verdict": "drop", "revision": revision.name})
     return "drop", revision
 
 
@@ -411,6 +431,7 @@ def supersede_fact(solve: Path, old_id: str, new_id: str, *, by: str = "leader")
     old.setdefault("supersessions", []).append({"at": now_iso(), "by": by, "by_fact": new_id})
     save_fact(solve, old)
     rebuild_index(solve, facts)
+    _emit_event(solve, "fact_superseded", {"fact_id": old_id, "by_fact": new_id})
     return old
 
 
@@ -426,6 +447,7 @@ def checkpoint(solve: Path, note: str = "") -> Path:
     path = unique_path(state_dir(solve), f"checkpoint-{stamp()}")
     header = f"<!-- checkpoint {now_iso()} note: {note or '-'} lines: {lines} -->\n"
     atomic_write_text(path, header + text)
+    _emit_event(solve, "checkpoint", {"file": path.name, "note": note})
     return path
 
 
@@ -472,6 +494,7 @@ def rollback_to_checkpoint(
     for fid in affected:
         save_fact(solve, facts[fid])
     rebuild_index(solve, facts)
+    _emit_event(solve, "rollback", {"revision": revision.name, "affected": affected})
     return revision, affected
 
 

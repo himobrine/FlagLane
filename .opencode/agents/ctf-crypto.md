@@ -2,10 +2,8 @@
 description: Cryptography specialist for CTF — RSA attacks, AES modes, ECC, PRNG prediction, classical ciphers, lattice basics. Use when the challenge gives crypto material rather than an exploit path.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   task: deny
 ---

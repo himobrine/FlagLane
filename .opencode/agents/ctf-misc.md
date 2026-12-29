@@ -2,10 +2,8 @@
 description: Misc specialist for CTF — encodings, jails, esoteric languages, OSINT-lite, games/VMs, scripted puzzle solving. Use when the challenge fits no other category or is a mix of them.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   webfetch: allow
   task: deny

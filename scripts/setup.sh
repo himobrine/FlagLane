@@ -51,8 +51,23 @@ else
   "permissions": [
     { "action": "skill",    "resource": "*",     "effect": "ask"   },
     { "action": "skill",    "resource": "ctf-*", "effect": "allow" },
-    { "action": "subagent", "resource": "ctf-*", "effect": "allow" }
-  ]
+    { "action": "subagent", "resource": "ctf-*", "effect": "allow" },
+    { "action": "read", "resource": "*.env",             "effect": "deny" },
+    { "action": "read", "resource": "*.env.*",           "effect": "deny" },
+    { "action": "read", "resource": "**/.env",           "effect": "deny" },
+    { "action": "read", "resource": "**/.env.*",         "effect": "deny" },
+    { "action": "read", "resource": "**/auth.json",      "effect": "deny" },
+    { "action": "read", "resource": "**/service.json",   "effect": "deny" },
+    { "action": "read", "resource": "**/*.enc.json",     "effect": "deny" },
+    { "action": "edit", "resource": "*.env",             "effect": "deny" },
+    { "action": "edit", "resource": "*.env.*",           "effect": "deny" },
+    { "action": "edit", "resource": "**/.env",           "effect": "deny" },
+    { "action": "edit", "resource": "**/.env.*",         "effect": "deny" },
+    { "action": "edit", "resource": "**/auth.json",      "effect": "deny" },
+    { "action": "edit", "resource": "**/service.json",   "effect": "deny" },
+    { "action": "edit", "resource": "**/*.enc.json",     "effect": "deny" }
+  ],
+  "experimental": { "subagent_depth": 1 }
 }'
   else
     BODY='{
@@ -60,7 +75,9 @@ else
   "default_agent": "ctf-leader",
   "permission": {
     "skill": { "*": "ask", "ctf-*": "allow" },
-    "task":  { "ctf-*": "allow" }
+    "task":  { "ctf-*": "allow" },
+    "read":  { "*": "allow", "*.env": "deny", "*.env.*": "deny", "**/.env": "deny", "**/auth.json": "deny", "**/service.json": "deny", "**/*.enc.json": "deny" },
+    "edit":  { "*": "allow", "*.env": "deny", "*.env.*": "deny", "**/.env": "deny", "**/auth.json": "deny", "**/service.json": "deny", "**/*.enc.json": "deny" }
   }
 }'
   fi

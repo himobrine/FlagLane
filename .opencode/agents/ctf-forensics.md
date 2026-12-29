@@ -2,10 +2,8 @@
 description: Forensics and misc-artifact specialist for CTF — disk and memory images, pcap, steganography, media, archives, corrupted files. Use when the challenge is data to be examined rather than a program to exploit.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   task: deny
 ---

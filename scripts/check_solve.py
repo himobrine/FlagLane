@@ -17,6 +17,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import factgraph  # noqa: E402
+import credscan  # noqa: E402
+import events  # noqa: E402
+from ctf_common import check_flag_format, parse_flag_format  # noqa: E402
 
 FIELDS = ("现象", "判断", "动作", "结果")
 FLAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\{[^{}\n]{1,200}\}$")
@@ -88,6 +91,8 @@ def main() -> int:
                     help="比赛期：README.md 存在即视为违规")
     ap.add_argument("--strict-graph", action="store_true",
                     help="要求 facts/ 与 state/ 完整存在（新题/收尾用）")
+    ap.add_argument("--strict-creds", action="store_true",
+                    help="凭据扫描命中即失败（导出闸门用；默认仅 WARN）")
     args = ap.parse_args()
 
     d = Path(args.solve_dir).expanduser().resolve()
@@ -99,10 +104,13 @@ def main() -> int:
         check((d / sub).is_dir(), f"目录 {sub}/ 存在")
 
     brief = d / "00-brief.md"
+    brief_text = ""
     check(brief.is_file(), "00-brief.md 存在")
     if brief.is_file():
-        lines = [l for l in brief.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+        brief_text = brief.read_text(encoding="utf-8", errors="replace")
+        lines = [l for l in brief_text.splitlines() if l.strip()]
         check(len(lines) >= 6, "00-brief.md 已填写（≥6 行）", hard=False)
+    flag_format = parse_flag_format(brief_text) if brief_text else None
 
     jr = d / "journal.md"
     check(jr.is_file(), "journal.md 存在")
@@ -114,10 +122,18 @@ def main() -> int:
 
     flag = d / "flag.txt"
     has_flag = flag.is_file() and flag.read_text(encoding="utf-8", errors="replace").strip() != ""
+    val = ""
     if has_flag:
         val = flag.read_text(encoding="utf-8", errors="replace").strip()
         check(len(val.splitlines()) == 1, "flag.txt 只有一行", hard=False)
         check(bool(FLAG_RE.match(val)), f"flag 格式可识别（{val[:40]}）", hard=False)
+        status, msg = check_flag_format(flag_format, val)
+        if status == "match":
+            ok.append(f"flag 格式匹配：{msg}")
+        elif status == "mismatch":
+            fail.append(f"flag 格式不匹配：{msg}")
+        else:
+            warn.append(f"flag 格式校验跳过：{msg}")
 
     sub = d / "submission.md"
     check(sub.is_file(), "submission.md 存在" + ("" if has_flag else "（尚无 flag，可忽略）"),
@@ -126,6 +142,8 @@ def main() -> int:
         body = sub.read_text(encoding="utf-8", errors="replace")
         check(bool(re.search(r"`[^`\n]+`", body)), "submission 含可复跑命令", hard=False)
         check((d / "scripts" / "solve.py").is_file(), "scripts/solve.py 存在", hard=False)
+        if has_flag:
+            check(val in body, "submission 含 flag.txt 的值（一致）", hard=False)
 
     lint_repro_scripts(d / "scripts")
 
@@ -142,6 +160,33 @@ def main() -> int:
         fail.append(f"graph: {msg}")
     if (d / "facts").is_dir() and (d / "state").is_dir() and not graph_errors:
         ok.append("graph: fact schema / 依赖 / REVISION 覆盖 / STATE 行数")
+
+    events_file = d / "state" / "events.jsonl"
+    if events_file.is_file():
+        _, ev_errors = events.validate_events(d)
+        if ev_errors:
+            for msg in ev_errors:
+                fail.append(f"events: {msg}")
+        else:
+            ok.append("events: schema valid")
+
+    findings = credscan.scan_solve(d)
+    if findings:
+        for f in findings:
+            msg = (
+                f"credscan: {f['file']}:{f['line']} {f['pattern']} "
+                f"({f['match']})"
+            )
+            if args.strict_creds:
+                fail.append(msg)
+            else:
+                warn.append(msg)
+        if not args.strict_creds:
+            warn.append(
+                f"credscan: 发现 {len(findings)} 条疑似凭据（加 --strict-creds 阻断）"
+            )
+    else:
+        ok.append("credscan: 未发现疑似凭据")
 
     for m in ok:
         print(f"[ OK ] {m}")

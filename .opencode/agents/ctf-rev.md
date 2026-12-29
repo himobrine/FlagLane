@@ -2,10 +2,8 @@
 description: Reverse engineering specialist for CTF — static/dynamic analysis, custom VMs, anti-debug, obfuscation, packed binaries, Android/APK. Use when the answer is inside a binary and no exploit is needed.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   task: deny
 ---

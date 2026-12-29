@@ -13,7 +13,11 @@ specialist skill; **dispatch** → keep the specialist out of your own context (
 
 ## Step 1 — collect the minimum evidence
 
-One batch, in this order, stop as soon as the category is obvious:
+First read `solves/<challenge>/00-brief.md` and extract the challenge question and
+`flag 格式` / required answer shape. If it is blank or `unknown`, mark it as an open
+risk and plan to confirm it from the prompt before accepting any answer.
+
+Then one batch, in this order, stop as soon as the category is obvious:
 
 ```bash
 file <target>; ls -la; du -h <target>
@@ -48,8 +52,12 @@ Append to `journal.md`:
 现象：<the one observation that decided it>
 判断：<category> — <why, in one clause>
 动作：load <skill>
-结果：<top 2 directions>
+结果：<top 2 directions>；答案形状：<flag 格式 / unknown>
 ```
+
+A flag-shaped string is not the answer until it matches the declared `flag 格式` /
+output requirement. If the format is `NSSCTF{...}` and you see `flag{...}`, keep it as
+a candidate only and solve for the required fields.
 
 ## Step 4 — hand over
 

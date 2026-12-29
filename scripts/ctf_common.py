@@ -39,6 +39,31 @@ DEFAULTS = {
     "facts_max_active": 60,
     "family_brief_max": 5,
     "fact_doc_max_bytes": 4096,
+    "scheduler": {
+        "max_lanes_total": 4,
+        "max_hypothesis_lanes": 3,
+        "default_task_timeout_min": 20,
+        "default_lane_timeout_min": 3,
+        "max_retries": 1,
+        "cooldown_seconds": 60,
+        "default_direction_quota": 2,
+        "direction_quota": {
+            "web": 2,
+            "pwn": 2,
+            "reverse": 2,
+            "crypto": 2,
+            "forensics": 2,
+            "misc": 2,
+        },
+        "poll_seconds": 0.2,
+        "command_template": "",
+    },
+    "model_probe": {
+        "candidates": [],
+        "cooldown_base_seconds": 60,
+        "cooldown_max_seconds": 900,
+        "timeout_seconds": 10,
+    },
 }
 
 
@@ -138,3 +163,58 @@ def parse_iso(value: str) -> datetime | None:
 
 def is_fact_id(value: str) -> bool:
     return bool(re.match(r"^(host|service|cred|vuln|loot|flag|note)-\d{3,}$", value or ""))
+
+
+_FLAG_FORMAT_RE = re.compile(r"^\s*[-*]?\s*flag\s*格式\s*[:：]\s*(.*)$", re.IGNORECASE)
+UNKNOWN_FLAG_FORMATS = {"", "unknown", "未知", "?", "待定", "n/a", "none", "unknown/待定"}
+
+
+def parse_flag_format(brief_text: str) -> str | None:
+    """Return the value after `- flag 格式：` in 00-brief.md, or None."""
+    for line in (brief_text or "").splitlines():
+        m = _FLAG_FORMAT_RE.match(line)
+        if m:
+            return m.group(1).strip().strip("`'\"").strip()
+    return None
+
+
+def _format_is_unknown(fmt: str | None) -> bool:
+    if fmt is None:
+        return True
+    low = fmt.strip().lower()
+    if low in UNKNOWN_FLAG_FORMATS:
+        return True
+    if low.startswith("unknown") or low.startswith("未知"):
+        return True
+    return False
+
+
+def check_flag_format(fmt: str | None, candidate: str) -> tuple[str, str]:
+    """Validate a candidate flag against the declared brief format.
+
+    Returns (status, message):
+      match      candidate matches the declared template
+      mismatch   candidate violates prefix/brace/separator shape
+      unchecked  format missing or unknown
+      unverified format present but not a recognizable `PREFIX{...}` template
+    """
+    candidate = (candidate or "").strip()
+    if _format_is_unknown(fmt):
+        return "unchecked", f"flag 格式未填/unknown（{fmt or 'missing'}），无法校验答案形状"
+    fmt = (fmt or "").strip()
+    if "{" not in fmt or "}" not in fmt:
+        return "unverified", f"flag 格式不是 PREFIX{{...}} 模板：{fmt}"
+    prefix = fmt.split("{", 1)[0].strip()
+    inner_fmt = fmt.split("{", 1)[1].split("}", 1)[0]
+    if not prefix:
+        return "unverified", f"flag 格式缺少前缀：{fmt}"
+    if not (candidate.startswith(prefix + "{") and candidate.endswith("}")):
+        return "mismatch", f"候选与格式 {fmt} 不匹配（期望前缀 {prefix}{{...}}）"
+    inner = candidate[len(prefix) + 1 : -1]
+    if any(ch in inner for ch in "{}"):
+        return "mismatch", f"候选花括号形状非法（{fmt}）"
+    for sep in ("#", "|", "/"):
+        expected = inner_fmt.count(sep)
+        if expected and inner.count(sep) != expected:
+            return "mismatch", f"候选缺少/多出分隔符 {sep!r}（格式 {fmt}）"
+    return "match", f"候选匹配 flag 格式 {fmt}"

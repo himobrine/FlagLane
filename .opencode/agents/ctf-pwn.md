@@ -2,10 +2,8 @@
 description: Binary exploitation specialist for CTF — buffer overflow, ROP, format string, heap, seccomp, kernel basics. Use when the challenge ships an ELF/binary and a service or loader.
 mode: subagent
 permission:
-  read: allow
   glob: allow
   grep: allow
-  edit: allow
   bash: allow
   task: deny
 ---
