@@ -1,0 +1,160 @@
+PRD v2.1 增量：自动提交（P2 / 低优先级）
+1. 变更摘要
+章节	变更
+3.2 成功指标	新增“自动提交启用时”的可选指标
+5.1 范围	增加“可选自动提交能力”
+5.2 非目标	将“不承诺自动提交 flag”改为“P2 可选，默认关闭”
+7.12 功能需求	新增“自动提交（P2/低优先级）”
+8 数据契约	增加提交记录与审计字段
+9 核心流程	增加可选提交分支
+10 配置	增加自动提交配置项
+12 验收标准	增加自动提交可选验收
+13 里程碑	M3 增加“可选 submit_flag”
+14 风险	增加误提交、封禁、重复提交、凭据泄露对策
+15 开放问题	增加无人值守与人工确认策略
+2. 修改 3.2 成功指标（新增 P2 可选指标）
+指标	目标
+自动提交启用时，未授权平台提交	0
+自动提交启用时，重复提交	0
+自动提交审计记录覆盖率	100%
+自动提交误提交率	0，且默认人工确认
+说明：以上仅统计显式开启自动提交的场景，不作为 M1/M2 核心验收指标。
+
+3. 修改 5.1 范围 / 5.2 非目标
+5.1 范围新增：
+
+可选自动提交：平台适配器 submit_flag 接口、候选 flag 校验、人工确认/干跑、幂等与审计。
+
+5.2 非目标修改：
+
+原“不承诺自动提交 flag（P2 评估）”改为：自动提交为 P2 低优先级可选能力，默认关闭；不承诺所有平台支持，首批以 CTFd 等 API 型平台为准。
+
+4. 新增 7.12 自动提交（P2 / 低优先级 / 默认关闭）
+描述：在解题闭环完成且校验通过后，允许将候选 flag 提交到授权平台。提交动作由外部调度器或受控自定义 Tool 的确定性代码执行，LLM 不直接持有平台 token，也不直接发起提交请求。
+
+前置条件（全部满足才允许提交）：
+
+auto_submit.enabled = true，且平台/比赛在 platform_whitelist 内。
+
+check_solve.py 校验通过。
+
+候选 flag 来自 Fact Graph 中 status=active 且 basis=direct_exec 或 external_ref 的 fact；assumption 或低置信度 fact 不得提交。
+
+候选 flag 通过格式、长度、字符集校验。
+
+默认 mode=confirm，需人工确认；dry_run 只记录不提交；unattended 需显式开启并单独授权。
+
+提交策略：
+
+幂等键：challenge_id + flag_hash，重复提交直接返回已有结果。
+
+单题提交次数上限默认 1，可配置；失败重试需退避并受速率限制。
+
+提交结果枚举：accepted、rejected、duplicate、rate_limited、error。
+
+结果写入 journal.jsonl 与 facts.json，并记录 submitted_by、mode、platform、timestamp、response_summary。
+
+提交失败不破坏解题状态，可人工接管。
+
+安全与审计：
+
+平台 token、网盘凭据通过环境变量/凭据库注入，不进入 prompt、日志、fact、writeup。
+
+OpenCode permission 对提交工具设为 ask 或 deny；仅外部调度器在授权后执行。
+
+审计日志记录授权来源、白名单校验结果、候选 flag 证据链、提交响应摘要。
+
+禁止 LLM 直接调用提交 API；DeepSeek 只输出候选 flag、置信度、依据，不参与最终提交决策。
+
+适配要点：
+
+平台适配器新增 submit_flag(challenge_id, flag) 接口，首批适配 CTFd。
+
+提交由确定性代码执行，不依赖 DeepSeek strict schema。
+
+auto_submit 配置放在外部调度器，不写入专项 Skill。
+
+验收：
+
+默认关闭；未开启时无任何提交请求。
+
+dry_run 只记录不提交；confirm 需人工确认；未授权平台拒绝提交。
+
+重复提交幂等；提交结果可审计；凭据不出现在任何日志与导出文件。
+
+提交前必须通过 check_solve.py 与 fact 证据链校验。
+
+5. 修改 8 数据契约
+Journal 新增事件：submit_candidate、submit_requested、submit_result、submit_rejected。
+
+提交记录最小字段：
+challenge_id、flag_hash、flag_source_fact_ids[]、confidence、mode、platform、authorized_by、result、response_summary、ts。
+
+Fact 新增可选类型：submission_result，关联候选 flag fact 与平台响应。
+
+6. 修改 9 核心流程（增加可选分支）
+text
+... → checkpoint → check_solve.py 契约校验
+  → 若 auto_submit 启用且满足前置条件：
+      → 生成候选 flag 提交记录
+      → dry_run / confirm / unattended 策略
+      → 平台适配器 submit_flag
+      → 写 journal 与 facts
+      → 失败则退避/人工接管
+  → 导出 writeup / 复盘报告
+7. 修改 10 配置
+jsonc
+{
+  "auto_submit": {
+    "enabled": false,
+    "mode": "confirm",              // dry_run | confirm | unattended
+    "platform_whitelist": ["ctfd"],
+    "require_check_solve_pass": true,
+    "min_confidence": "high",
+    "allowed_basis": ["direct_exec", "external_ref"],
+    "max_attempts_per_challenge": 1,
+    "idempotency_key": "challenge_id+flag_hash",
+    "rate_limit": { "per_minute": 6 },
+    "audit": true
+  }
+}
+默认 enabled=false、mode=confirm；unattended 必须显式开启并单独授权。
+
+8. 修改 12 验收标准（新增可选验收）
+自动提交默认关闭；未开启时无提交请求。
+
+开启后 dry_run 只记录不提交；confirm 需人工确认；未授权平台拒绝。
+
+重复提交幂等；提交结果写入 journal 与 facts；审计可查。
+
+提交前必须通过 check_solve.py 与 fact 证据链校验。
+
+自动提交场景下凭据不出现在 prompt、日志、fact、writeup。
+
+9. 修改 13 里程碑
+阶段	内容	产出
+M3	自定义 Tool 本地加速 + journal 事件驱动 + 回放 + 可选 submit_flag（默认关闭）	可复盘、可扩展、可选自动提交
+自动提交不进入 M1/M2，避免影响核心闭环。
+
+10. 修改 14 风险与对策
+风险	对策
+LLM 幻觉 flag 被误提交	仅允许 active 且高置信度、指定 basis 的 fact；默认人工确认
+提交到未授权平台	平台白名单 + 授权审计 + 默认关闭
+重复提交/刷接口	幂等键 + 单题次数上限 + 速率限制
+平台封禁/限流	退避重试 + 失败人工接管 + 不自动重试无限次
+平台 token 泄露	外部调度器持有凭据；OpenCode permission ask/deny；日志脱敏
+无人值守误操作	unattended 显式开启并单独授权；建议仅限低风险比赛
+11. 修改 15 开放问题
+是否允许无人值守自动提交？默认不允许，需显式开启并单独授权。
+
+首批支持哪些平台提交接口？建议 CTFd 优先。
+
+候选 flag 是否必须人工确认？默认 confirm；unattended 仅作为可选模式。
+
+单题提交次数上限默认值？建议 1，可配置。
+
+提交结果是否回写 Fact Graph？建议新增 submission_result fact。
+
+12. 结论
+自动提交作为 P2 低优先级、默认关闭 的可选能力加入：LLM 只产出候选 flag 与证据链，提交由外部调度器的确定性代码执行；通过白名单、人工确认/干跑、幂等、限次、审计和凭据隔离控制风险。它不改变 M1“拉题→分诊→可追溯解题”和 M2“并发、容灾、凭据隔离”的核心优先级。
+

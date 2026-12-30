@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "ctf.config.json"
 
-FACT_TYPES = ("host", "service", "cred", "vuln", "loot", "flag", "note")
+FACT_TYPES = ("host", "service", "cred", "vuln", "loot", "flag", "note", "submission_result")
 CONF_LEVELS = ("high", "medium", "low")
 CONF_BASES = ("direct_exec", "external", "inference")
 STATUSES = ("active", "invalidated", "superseded", "needs_recheck")
@@ -63,6 +63,20 @@ DEFAULTS = {
         "cooldown_base_seconds": 60,
         "cooldown_max_seconds": 900,
         "timeout_seconds": 10,
+    },
+    "auto_submit": {
+        "enabled": False,
+        "mode": "confirm",
+        "platform_whitelist": ["ctfd"],
+        "require_check_solve_pass": True,
+        "min_confidence": "high",
+        "allowed_basis": ["direct_exec", "external"],
+        "max_attempts_per_challenge": 1,
+        "max_retries": 1,
+        "cooldown_seconds": 60,
+        "idempotency_key": "challenge_id+flag_hash",
+        "rate_limit": {"per_minute": 6},
+        "audit": True,
     },
 }
 
@@ -162,7 +176,7 @@ def parse_iso(value: str) -> datetime | None:
 
 
 def is_fact_id(value: str) -> bool:
-    return bool(re.match(r"^(host|service|cred|vuln|loot|flag|note)-\d{3,}$", value or ""))
+    return bool(re.match(r"^(host|service|cred|vuln|loot|flag|note|submission_result)-\d{3,}$", value or ""))
 
 
 _FLAG_FORMAT_RE = re.compile(r"^\s*[-*]?\s*flag\s*格式\s*[:：]\s*(.*)$", re.IGNORECASE)

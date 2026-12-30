@@ -161,6 +161,22 @@ def main() -> int:
     if (d / "facts").is_dir() and (d / "state").is_dir() and not graph_errors:
         ok.append("graph: fact schema / 依赖 / REVISION 覆盖 / STATE 行数")
 
+    if (d / "facts").is_dir():
+        try:
+            all_facts = factgraph.load_facts(d)
+        except factgraph.FactError:
+            all_facts = {}
+        for fid, fact in sorted(all_facts.items()):
+            if fact.get("type") != "submission_result":
+                continue
+            parents = fact.get("parent_ids") or []
+            flag_parents = [
+                pid for pid in parents
+                if (all_facts.get(pid) or {}).get("type") == "flag"
+            ]
+            check(bool(flag_parents),
+                  f"submission_result {fid} 关联候选 flag fact")
+
     events_file = d / "state" / "events.jsonl"
     if events_file.is_file():
         _, ev_errors = events.validate_events(d)

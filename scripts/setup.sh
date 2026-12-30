@@ -67,6 +67,20 @@ else
     { "action": "edit", "resource": "**/service.json",   "effect": "deny" },
     { "action": "edit", "resource": "**/*.enc.json",     "effect": "deny" }
   ],
+  "mcp": {
+    "servers": {
+      "firefox-browser": {
+        "type": "local",
+        "command": ["env", "-u", "XDG_RUNTIME_DIR", "DISPLAY=:0", "HOME=/root",
+                    "npx", "-y", "@playwright/mcp@0.0.88",
+                    "--browser", "firefox",
+                    "--user-data-dir", "/root/.ctf-tools/firefox-mcp-profile",
+                    "--viewport-size", "1280x800", "--no-sandbox",
+                    "--output-dir", "/tmp/opencode/playwright-mcp"],
+        "enabled": true
+      }
+    }
+  },
   "experimental": { "subagent_depth": 1 }
 }'
   else
@@ -78,6 +92,18 @@ else
     "task":  { "ctf-*": "allow" },
     "read":  { "*": "allow", "*.env": "deny", "*.env.*": "deny", "**/.env": "deny", "**/auth.json": "deny", "**/service.json": "deny", "**/*.enc.json": "deny" },
     "edit":  { "*": "allow", "*.env": "deny", "*.env.*": "deny", "**/.env": "deny", "**/auth.json": "deny", "**/service.json": "deny", "**/*.enc.json": "deny" }
+  },
+  "mcp": {
+    "firefox-browser": {
+      "type": "local",
+      "command": ["env", "-u", "XDG_RUNTIME_DIR", "DISPLAY=:0", "HOME=/root",
+                  "npx", "-y", "@playwright/mcp@0.0.88",
+                  "--browser", "firefox",
+                  "--user-data-dir", "/root/.ctf-tools/firefox-mcp-profile",
+                  "--viewport-size", "1280x800", "--no-sandbox",
+                  "--output-dir", "/tmp/opencode/playwright-mcp"],
+      "enabled": true
+    }
   }
 }'
   fi

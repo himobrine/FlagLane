@@ -41,5 +41,26 @@
     "cooldown_base_seconds": 60,
     "cooldown_max_seconds": 900,
     "timeout_seconds": 10
+  },
+  "auto_submit": {
+    "enabled": false,
+    "mode": "confirm",
+    "platform_whitelist": [
+      "ctfd"
+    ],
+    "require_check_solve_pass": true,
+    "min_confidence": "high",
+    "allowed_basis": [
+      "direct_exec",
+      "external"
+    ],
+    "max_attempts_per_challenge": 1,
+    "max_retries": 1,
+    "cooldown_seconds": 60,
+    "idempotency_key": "challenge_id+flag_hash",
+    "rate_limit": {
+      "per_minute": 6
+    },
+    "audit": true
   }
 }

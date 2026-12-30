@@ -183,16 +183,33 @@ triggers remain:
 Compress the evidence to `现象 / 已验证 / 已排除 / 待定` before escalating.
 Subagents never escalate.
 
-### 8. Close
+### 8. Close (strict order: output flag -> submit -> WP subagent)
 
 On flag confirmation, in the same round:
 
-1. confirm the candidate matches `00-brief.md` `flag 格式` / answer shape, then write
-   `flag.txt` (single line, no backticks);
-2. load `ctf-writeup` and produce `solves/<name>/submission.md`;
-3. run `python3 scripts/check_solve.py solves/<name> --during-contest --strict-graph --strict-creds`
-   and fix what it reports (format mismatch is a hard failure — return to solving);
-4. run `/wrap`.
+1. **Output the flag immediately** as the first line of your reply:
+   `FLAG: <flag>` — do not wait for WP, `check_solve`, or `/wrap`.
+2. Confirm the candidate matches `00-brief.md` `flag 格式` / answer shape, then write
+   `flag.txt` (single line, no backticks) and add the high-confidence `flag` fact.
+3. **Submit immediately, before WP**:
+   ```bash
+   python3 scripts/nssctf.py submit-flag --solve <name>
+   ```
+   - `mode=mcp`: use Firefox MCP to open the returned challenge URL, fill the flag and
+     click submit **once**, then immediately run
+     `python3 scripts/nssctf.py submit-result --task <task_id> --result accepted|already_solved|rejected|error --summary "..."`.
+     If `rejected`/`error`/unknown or captcha/风控: output the manual submission card
+     (title, url, flag, reason) in the conversation; never retry automatically.
+   - `mode=manual`: print the manual submission card in the conversation.
+   - `mode=off`: record only.
+   - Never leave a `pending_mcp` task unresolved before moving on.
+4. **Dispatch a `ctf-writeup` subagent** to generate the WP draft at
+   `solves/<name>/work/submission.draft.md` (do not write the WP yourself). Review the
+   draft (flag format, commands, cwd-independent reproduce), then copy it to
+   `solves/<name>/submission.md`.
+5. Run `python3 scripts/check_solve.py solves/<name> --during-contest --strict-graph --strict-creds`
+   and fix what it reports (format mismatch is a hard failure — return to solving).
+6. Run `/wrap`.
 
 Do not create `README.md` during a competition. That file is for post-event review only.
 

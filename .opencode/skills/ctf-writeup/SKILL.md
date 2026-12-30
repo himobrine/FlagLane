@@ -7,8 +7,9 @@ description: Assemble a short submission-style CTF writeup from the journal and 
 
 Optimise for someone else validating your solve in two minutes, not for narrative.
 
-Trigger: a flag is confirmed. Produce `solves/<challenge>/submission.md` in the **same
-round** — the journal is still warm, and no extra reasoning pass is needed.
+Trigger: a flag is confirmed and submitted. The **`ctf-writeup` subagent** produces the
+draft at `solves/<challenge>/work/submission.draft.md`; the leader verifies and copies it
+to `solves/<challenge>/submission.md` in the **same round** — the journal is still warm.
 
 Preflight: read `00-brief.md`'s `flag 格式`; verify `flag.txt` matches it and that
 `submission.md` will quote the same value. If the format is known and mismatches, or is

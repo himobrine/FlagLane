@@ -2,23 +2,120 @@
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "ctf-leader",
   "permissions": [
-    { "action": "skill",    "resource": "*",     "effect": "ask"   },
-    { "action": "skill",    "resource": "ctf-*", "effect": "allow" },
-    { "action": "subagent", "resource": "ctf-*", "effect": "allow" },
-    { "action": "read", "resource": "*.env",             "effect": "deny" },
-    { "action": "read", "resource": "*.env.*",           "effect": "deny" },
-    { "action": "read", "resource": "**/.env",           "effect": "deny" },
-    { "action": "read", "resource": "**/.env.*",         "effect": "deny" },
-    { "action": "read", "resource": "**/auth.json",      "effect": "deny" },
-    { "action": "read", "resource": "**/service.json",   "effect": "deny" },
-    { "action": "read", "resource": "**/*.enc.json",     "effect": "deny" },
-    { "action": "edit", "resource": "*.env",             "effect": "deny" },
-    { "action": "edit", "resource": "*.env.*",           "effect": "deny" },
-    { "action": "edit", "resource": "**/.env",           "effect": "deny" },
-    { "action": "edit", "resource": "**/.env.*",         "effect": "deny" },
-    { "action": "edit", "resource": "**/auth.json",      "effect": "deny" },
-    { "action": "edit", "resource": "**/service.json",   "effect": "deny" },
-    { "action": "edit", "resource": "**/*.enc.json",     "effect": "deny" }
+    {
+      "action": "skill",
+      "resource": "*",
+      "effect": "ask"
+    },
+    {
+      "action": "skill",
+      "resource": "ctf-*",
+      "effect": "allow"
+    },
+    {
+      "action": "subagent",
+      "resource": "ctf-*",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/auth.json",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/service.json",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "**/*.enc.json",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/.env",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/auth.json",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/service.json",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "**/*.enc.json",
+      "effect": "deny"
+    }
   ],
-  "experimental": { "subagent_depth": 1 }
+  "experimental": {
+    "subagent_depth": 1
+  },
+  "mcp": {
+    "servers": {
+      "firefox-browser": {
+        "type": "local",
+        "command": [
+          "env",
+          "-u",
+          "XDG_RUNTIME_DIR",
+          "DISPLAY=:0",
+          "HOME=/root",
+          "npx",
+          "-y",
+          "@playwright/mcp@0.0.88",
+          "--browser",
+          "firefox",
+          "--user-data-dir",
+          "/root/.ctf-tools/firefox-mcp-profile",
+          "--viewport-size",
+          "1280x800",
+          "--no-sandbox",
+          "--output-dir",
+          "/tmp/opencode/playwright-mcp"
+        ],
+        "enabled": true
+      }
+    }
+  }
 }

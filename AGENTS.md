@@ -20,17 +20,20 @@ solves/<题目名>/
 ├── 00-brief.md      情报卡
 ├── journal.md       四字段日志，append-only（给人看，writeup 用）
 ├── facts/           typed fact：<type>-<seq>.json + index.json（主 agent 唯一写入）
-├── state/           latest.md / checkpoint-*.md / scope.md / decisions.md / revision-*.md / events.jsonl（P2）
+├── state/           latest.md / checkpoint-*.md / scope.md / decisions.md / revision-*.md / events.jsonl / auto_submit.json（P2）
 ├── flag.txt         单行 flag
 ├── submission.md    比赛期 WP（唯一验收文件）
 ├── README.md        赛后复盘（比赛期禁止创建）
 ├── artifacts/       原始产物
 ├── work/            临时区
 └── scripts/         可复跑脚本
+
+solves/_platform/nssctf/               平台级审计：events.jsonl + seen.json + login_session.json + collab.jsonl + submit_mode.json
 ```
 
 - **写入者唯一**：只有主 agent 写 `journal.md`、`flag.txt`、`submission.md`、`facts/`、`state/`；
-  子代理只写 `artifacts/` 和 `work/`，事实以 `FACT` 块回传。
+  子代理只写 `artifacts/` 和 `work/`，事实以 `FACT` 块回传。WP 草稿由 `ctf-writeup` 子代理写到
+  `work/submission.draft.md`，主 agent 复核后复制到 `submission.md`。
 - `facts/` 的 `doc` ≤4 KB，长证据放 `refs` 指向 `artifacts/`；`index.json` 只放 title/summary 层。
 - 所有中间产物必须落在题目目录内。cwd 里出现 `out.png`、`tmp.zip` 之类即为违规。
 - **答案形状闸门**：写 `flag.txt` 前必须核对 `00-brief.md` 的 `flag 格式` 与题目要求；候选不匹配（如题面要 `NSSCTF{...}` 却找到 `flag{...}`）不得写入 `flag.txt` 或宣称解出，只能记为低/中置信候选 fact 并继续排查。
@@ -194,8 +197,11 @@ solves/<题目名>/
 - **探活前置**：拿到全部地址/附件后第一步先跑探活（TCP connect + 超时，地址一起并行测）。
   任何一条失败**立刻**在工作区里报 `⚠ <host:port> 拒连（<原因>）`，并继续处理其他题；
   不得把拒连信息拖到最后总结里。
-- **flag 前置**：一旦 flag 确认（主 AI 复核通过），回复**第一行**单独写 `FLAG: <flag>`，
-  多题逐行 `题目 → flag`，再写收尾记录；比赛期抢时间，不要等 `/wrap` 或 `check_solve` 完才报。
+- **flag 前置与即时提交**：一旦 flag 确认（主 AI 复核通过），回复**第一行**立即写 `FLAG: <flag>`，
+  多题逐行 `题目 → flag`；同回合立刻执行 `scripts/nssctf.py submit-flag` → Firefox MCP 提交一次 →
+  `submit-result`（`manual` 模式或失败则立刻输出人工提交卡片），**不得等 WP/check_solve/wrap**；
+  提交收口后再派 `ctf-writeup` 子代理写 `work/submission.draft.md`，主 agent 复核复制到 `submission.md`，
+  最后 `check_solve` → `/wrap`。比赛期抢时间，不要等 `/wrap` 或 `check_solve` 完才报。
 - 未出/被拒连的题在开头单独标一行「未出：<题目>（<原因>）」，不埋在长文里。
 - 探活仍失败时，把「需要重开实例 / 提供题名或附件」作为待用户确认项放在当轮回复最前面。
 
@@ -204,6 +210,10 @@ solves/<题目名>/
 - 只碰赛题给定的主机、域名、文件。
 - 不做超出题目范围的扫描、枚举、爆破。
 - 遇到要求攻击第三方资产或真实目标的题目，停下来问用户。
+- 浏览器操作统一走 MCP `firefox-browser`（官方 `@playwright/mcp`，Firefox headed 运行在 `DISPLAY=:0`，持久 profile `~/.ctf-tools/firefox-mcp-profile`）；禁止绕过 MCP 直接用 `xdotool`/其他自动化注入浏览器输入。NSSCTF 不使用 rtoken/API 登录：每次操作前先用 Firefox MCP 检查 `https://www.nssctf.cn/` 登录态并执行 `nssctf.py login-check --status logged_in|not_logged_in`；未登录时只输出“未检测到 NSSCTF 登入信息”和手工登录提示，禁止自动填表/提交登录表单/重试。浏览器 cookie 不写入 solve、日志或导出。
+- NSSCTF 每日题检测与建题：`check/pull` 只消费 Firefox MCP 取回的 `--data-file` JSON；`pull` 默认 dry-run，`--apply` 必须人工确认（`--yes` 或交互 y）；禁止后台定时轮询。
+- flag 提交：`scripts/nssctf.py submit-flag` 接收脚本/stdin/`--solve` 提交信息；提交模式由 `solves/_platform/nssctf/submit_mode.json` 控制（`mcp`/`manual`/`off`），**只有用户明确要求时才能执行 `submit-mode set` 更改模式**。`mcp` 模式每题只创建一个 pending 任务、MCP 只尝试提交一次；`submit-result` 记录 `accepted|rejected|error|manual_done`，失败/无法确认时输出题目/链接/flag 提示人工提交，**禁止自动重试或重复创建 pending 任务**。
+- 自动提交（P2，默认关闭）：只有 `scripts/auto_submit.py` 的确定性代码可以调用平台提交接口；LLM 只能产出候选 flag fact 与证据链，**不得执行 `auto_submit.py submit` 或接触平台 token**。凭据仅通过外部调度器/人工 shell 的 `CTFD_URL` / `CTFD_TOKEN` 注入；`unattended` 需配置 `mode=unattended`、`AUTO_SUBMIT_UNATTENDED_AUTHORIZED=1` 与 `--authorized-by`。审计只落 `state/events.jsonl`、`state/auto_submit.json`、`submission_result` fact 和 `journal.md`。
 
 ## 版本差异提醒
 
