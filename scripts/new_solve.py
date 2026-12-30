@@ -138,6 +138,7 @@ def main() -> int:
     ap.add_argument("--src", default="")
     ap.add_argument("--category", default="unknown")
     ap.add_argument("--family", default="", help="逗号分隔，如 framework:flask,vuln:ssti")
+    ap.add_argument("--resource-type", default="unknown", choices=("env", "attachment", "unknown"))
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
 
@@ -146,7 +147,7 @@ def main() -> int:
         print(f"[FAIL] 已存在：{dest}（用 --force 覆盖骨架）")
         return 1
 
-    for sub in ("artifacts", "work", "scripts", "facts", "state"):
+    for sub in ("artifacts", "work", "work/lane", "scripts", "facts", "state"):
         (dest / sub).mkdir(parents=True, exist_ok=True)
 
     src_note = "无"
@@ -193,6 +194,25 @@ def main() -> int:
     decisions = dest / "state" / "decisions.md"
     if not decisions.exists():
         decisions.write_text(DECISIONS, encoding="utf-8")
+
+    scheduling = dest / "state" / "scheduling.json"
+    if not scheduling.exists() or args.resource_type != "unknown":
+        scheduling.write_text(
+            '{\n  "resource_type": "' + args.resource_type + '",\n  "problem": "'
+            + args.name.replace('"', "'") + '"\n}\n',
+            encoding="utf-8",
+        )
+
+    for rel, content in (
+        ("state/summary.json", '{\n  "generated_at": "",\n  "lanes": {}\n}\n'),
+        ("state/gates.json", '{\n  "gates": []\n}\n'),
+        ("state/lanes.json", '{\n  "lanes": {}\n}\n'),
+        ("state/progress.md", "# merged lane progress\n\n"),
+        ("state/targets.json", '{\n  "version": 1,\n  "targets": []\n}\n'),
+    ):
+        path = dest / rel
+        if not path.exists():
+            path.write_text(content, encoding="utf-8")
 
     solve_py = dest / "scripts" / "solve.py"
     if not solve_py.exists():

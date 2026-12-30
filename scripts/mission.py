@@ -108,6 +108,24 @@ def render(args) -> str:
     out.append("Never write `facts/`, `state/`, `journal.md`, `flag.txt`, `submission.md`.")
     out.append("Never dispatch subagents. No raw dumps.")
     out.append("")
+    lane_id = getattr(args, "lane_id", "") or f"{name}-L{args.lane}"
+    out.append(f"## Lane 上报（强制，路径只允许 solves/{name}/work/lane/{lane_id}/）")
+    out.append("")
+    out.append(f"lane_id: `{lane_id}`" + (f"  token: `{args.token}`" if getattr(args, "token", "") else ""))
+    out.append("")
+    out.append("开始前先读 `work/lane/<lane_id>/steer.md` 与 `push.md`（若存在），优先执行其中的人工修正/轻推指令。")
+    out.append("过程与摘要用下列命令上报（不要直接把长日志粘回父会话）：")
+    out.append("")
+    out.append(f"```bash")
+    out.append(f"python3 scripts/lane_report.py init --solve {name} --lane {lane_id}")
+    out.append(f"python3 scripts/lane_report.py summary --solve {name} --lane {lane_id} --status running --last-summary '<一句话进展>' --confidence high|medium|low")
+    out.append(f"python3 scripts/lane_report.py event --solve {name} --lane {lane_id} --phase explore --message '<阶段摘要>' --action '<命令/工具签名>' --error '<如报错>'")
+    out.append(f"python3 scripts/lane_report.py progress --solve {name} --lane {lane_id} --line '<细节>'")
+    out.append("```")
+    out.append("")
+    out.append("每完成一步探针至少写一条 event；被拒绝/报错时把错误摘要写进 --error，供 leader 检测重复循环。")
+    out.append("运行中可执行 `python3 scripts/ctf_scheduler.py renew --token <上述 token>` 续期；结束时由 leader release。")
+    out.append("")
     return "\n".join(out)
 
 
@@ -121,6 +139,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--budget", type=int, default=150)
     ap.add_argument("--revision", default="")
     ap.add_argument("--family", action="append", default=[])
+    ap.add_argument("--lane-id", default="")
+    ap.add_argument("--token", default="")
     return ap
 
 

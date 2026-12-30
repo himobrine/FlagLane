@@ -253,6 +253,42 @@ def write_revision(
     return path
 
 
+def add_revision(
+    solve: Path,
+    note: str,
+    *,
+    lane: str = "",
+    trigger: str = "human_redirect",
+    by: str = "leader",
+) -> Path:
+    """Write a human-correction REVISION ORDER without invalidating a fact."""
+    solve = Path(solve)
+    state_dir(solve).mkdir(parents=True, exist_ok=True)
+    path = unique_path(state_dir(solve), f"revision-{stamp()}")
+    lines = [
+        f"# REVISION ORDER {path.stem}",
+        "",
+        f"- 触发：{trigger}",
+        f"- by：{by}",
+        f"- 生成时间：{now_iso()}",
+        f"- lane：{lane or '-'}",
+        "",
+        "## 人工修正指令",
+        "",
+        (note or "").strip() or "（无补充说明）",
+        "",
+        "## 后续 lane 要求",
+        "",
+        "1. 第一动作：读 `state/latest.md` 与 `facts/index.json`（只读 title/summary 层）。",
+        "2. 紧扣上面的修正指令，不要重复之前已判定走偏的方向。",
+        "3. 有新发现时按 FACT 块回传，由 leader 落盘；不要直接改 `facts/` 或 `state/`。",
+        "",
+    ]
+    atomic_write_text(path, "\n".join(lines))
+    _emit_event(solve, "revision_added", {"revision": path.name, "lane": lane or "", "trigger": trigger})
+    return path
+
+
 # ------------------------------------------------------------------ mutations
 
 
@@ -778,6 +814,23 @@ def cmd_invalidate(args) -> int:
     return 0
 
 
+def cmd_revision(args) -> int:
+    solve = resolve_solve(args.solve)
+    try:
+        path = add_revision(
+            solve,
+            args.note,
+            lane=args.lane or "",
+            trigger=args.trigger,
+            by=args.by,
+        )
+    except FactError as exc:
+        print(f"[FAIL] {exc}")
+        return 1
+    print(f"[ OK ] revision -> {path.name}")
+    return 0
+
+
 def cmd_recheck(args) -> int:
     solve = resolve_solve(args.solve)
     try:
@@ -971,6 +1024,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--note", default="")
     p.add_argument("--by", default="leader")
     p.set_defaults(func=cmd_recheck)
+
+    p = sub.add_parser("revision")
+    p.add_argument("solve")
+    p.add_argument("--note", required=True)
+    p.add_argument("--lane", default="")
+    p.add_argument("--trigger", default="human_redirect")
+    p.add_argument("--by", default="leader")
+    p.set_defaults(func=cmd_revision)
 
     p = sub.add_parser("supersede")
     p.add_argument("solve")

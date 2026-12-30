@@ -57,6 +57,39 @@ DEFAULTS = {
         },
         "poll_seconds": 0.2,
         "command_template": "",
+        "env_slots": 1,
+        "attachment_slots": 4,
+        "env_slots_source": "default",
+        "lane_ttl_min": 20,
+        "throttle_max_lanes": 1,
+        "parallelism": {
+            "mode": "auto",
+            "load_sampler": {
+                "interval_seconds": 5,
+                "window_seconds": 30,
+            },
+            "attachment_load_thresholds": {
+                "cpu_percent": 85,
+                "memory_percent": 80,
+            },
+            "resume_margin_percent": 10,
+            "cooldown_seconds": 30,
+            "heartbeat_seconds": 30,
+            "summary_max_tokens": 200,
+        },
+        "human_gate": {
+            "triggers": ["stall", "loop", "resource"],
+            "max_per_problem": 1,
+            "timeout_minutes": 15,
+            "timeout_action": "park",
+        },
+        "drift": {
+            "no_new_fact_progress_events": 5,
+            "loop_repeat_threshold": 3,
+            "oscillation_rounds": 2,
+            "resource_multiplier": 2.0,
+            "baseline": "default_lane_timeout_min",
+        },
     },
     "model_probe": {
         "candidates": [],
@@ -100,6 +133,81 @@ def load_config() -> dict:
         if not isinstance(user, dict):
             raise SystemExit(f"[FAIL] {CONFIG_PATH} 顶层必须是 object")
         _merge(cfg, user)
+    validate_scheduler_config(cfg)
+    return cfg
+
+
+ENV_SLOTS_SOURCES = ("default", "human_confirmed", "auto_suggested")
+GATE_TRIGGERS = ("stall", "loop", "resource", "confidence")
+GATE_TIMEOUT_ACTIONS = ("park", "continue", "abort")
+
+
+def validate_scheduler_config(cfg: dict) -> dict:
+    """Validate the scheduler block; raise SystemExit on invalid values."""
+    sched = cfg.get("scheduler")
+    if not isinstance(sched, dict):
+        raise SystemExit("[FAIL] ctf.config.json scheduler 必须是 object")
+    errors: list[str] = []
+
+    def _num(value, name, lo=None, hi=None):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            errors.append(f"{name} 必须是数字")
+            return
+        if lo is not None and value < lo:
+            errors.append(f"{name} 必须 >= {lo}")
+        if hi is not None and value > hi:
+            errors.append(f"{name} 必须 <= {hi}")
+
+    if sched.get("env_slots_source") not in ENV_SLOTS_SOURCES:
+        errors.append(f"env_slots_source 必须是 {'/'.join(ENV_SLOTS_SOURCES)}")
+    _num(sched.get("env_slots"), "env_slots", lo=1)
+    _num(sched.get("attachment_slots"), "attachment_slots", lo=1)
+    _num(sched.get("lane_ttl_min"), "lane_ttl_min", lo=0.1)
+    _num(sched.get("throttle_max_lanes"), "throttle_max_lanes", lo=1)
+
+    para = sched.get("parallelism")
+    if not isinstance(para, dict):
+        errors.append("parallelism 必须是 object")
+    else:
+        sampler = para.get("load_sampler")
+        if not isinstance(sampler, dict):
+            errors.append("parallelism.load_sampler 必须是 object")
+        else:
+            _num(sampler.get("interval_seconds"), "parallelism.load_sampler.interval_seconds", lo=0.1)
+            _num(sampler.get("window_seconds"), "parallelism.load_sampler.window_seconds", lo=0.1)
+        thresholds = para.get("attachment_load_thresholds")
+        if not isinstance(thresholds, dict):
+            errors.append("parallelism.attachment_load_thresholds 必须是 object")
+        else:
+            _num(thresholds.get("cpu_percent"), "attachment_load_thresholds.cpu_percent", lo=1, hi=100)
+            _num(thresholds.get("memory_percent"), "attachment_load_thresholds.memory_percent", lo=1, hi=100)
+        _num(para.get("resume_margin_percent"), "parallelism.resume_margin_percent", lo=0, hi=100)
+        _num(para.get("cooldown_seconds"), "parallelism.cooldown_seconds", lo=0)
+        _num(para.get("summary_max_tokens"), "parallelism.summary_max_tokens", lo=20)
+
+    gate = sched.get("human_gate")
+    if not isinstance(gate, dict):
+        errors.append("human_gate 必须是 object")
+    else:
+        triggers = gate.get("triggers")
+        if not isinstance(triggers, list) or not triggers or any(t not in GATE_TRIGGERS for t in triggers):
+            errors.append(f"human_gate.triggers 必须是 {'/'.join(GATE_TRIGGERS)} 的非空子集")
+        _num(gate.get("max_per_problem"), "human_gate.max_per_problem", lo=0)
+        _num(gate.get("timeout_minutes"), "human_gate.timeout_minutes", lo=0)
+        if gate.get("timeout_action") not in GATE_TIMEOUT_ACTIONS:
+            errors.append(f"human_gate.timeout_action 必须是 {'/'.join(GATE_TIMEOUT_ACTIONS)}")
+
+    drift = sched.get("drift")
+    if not isinstance(drift, dict):
+        errors.append("drift 必须是 object")
+    else:
+        _num(drift.get("no_new_fact_progress_events"), "drift.no_new_fact_progress_events", lo=1)
+        _num(drift.get("loop_repeat_threshold"), "drift.loop_repeat_threshold", lo=2)
+        _num(drift.get("oscillation_rounds"), "drift.oscillation_rounds", lo=1)
+        _num(drift.get("resource_multiplier"), "drift.resource_multiplier", lo=1)
+
+    if errors:
+        raise SystemExit("[FAIL] ctf.config.json scheduler 配置非法：" + "; ".join(errors))
     return cfg
 
 

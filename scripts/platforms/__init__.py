@@ -1,11 +1,22 @@
-"""Platform adapters for the optional P2 auto-submit capability.
+"""Platform adapters: optional auto-submit adapters + target/env hints.
 
-Adapters are deterministic stdlib-only code. They read credentials from the
-environment at call time and never log or return the credential value.
+Env hints (platforms.env) are platform-neutral: any unknown/custom platform
+falls back to generic browser-MCP discovery, so no platform whitelist is needed.
+Adapters are deterministic stdlib-only code; credentials are never logged or
+stored in solve records.
 """
 from __future__ import annotations
 
 import importlib
+
+from platforms.env import (
+    ENV_ADAPTERS,
+    EnvAdapter,
+    get_env_adapter,
+    list_env_adapters,
+    normalize_platform,
+    platform_info,
+)
 
 ADAPTERS = {
     "ctfd": ("platforms.ctfd", "CTFDAdapter"),

@@ -28,6 +28,14 @@ def copy_scripts(dest: Path) -> Path:
     scripts.mkdir(parents=True, exist_ok=True)
     for path in SCRIPTS.glob("*.py"):
         shutil.copy2(path, scripts / path.name)
+    platforms = SCRIPTS / "platforms"
+    if platforms.is_dir():
+        shutil.copytree(
+            platforms,
+            scripts / "platforms",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
     return scripts
 
 

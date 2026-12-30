@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import factgraph  # noqa: E402
 import credscan  # noqa: E402
 import events  # noqa: E402
+import targets as targets_mod  # noqa: E402
 from ctf_common import check_flag_format, parse_flag_format  # noqa: E402
 
 FIELDS = ("现象", "判断", "动作", "结果")
@@ -185,6 +186,40 @@ def main() -> int:
                 fail.append(f"events: {msg}")
         else:
             ok.append("events: schema valid")
+
+    target_errors, target_warnings = targets_mod.validate_solve_targets(d, solved=has_flag)
+    for msg in target_warnings:
+        warn.append(msg)
+    for msg in target_errors:
+        fail.append(msg)
+    if (d / "state" / "targets.json").is_file() and not target_errors:
+        ok.append("targets: state/targets.json schema / cleanup state")
+
+    # Guardrail: an env/target solve solved by the leader alone (no lane) is a
+    # regression of the mandatory dispatch protocol. Warning only.
+    targets_file = d / "state" / "targets.json"
+    if targets_file.is_file() and not target_errors:
+        try:
+            tdata = targets_mod.load_targets(d)
+            agent_started = [
+                t for t in tdata.get("targets", [])
+                if isinstance(t, dict) and t.get("source") == "agent_started"
+            ]
+            lanes = []
+            lanes_file = d / "state" / "lanes.json"
+            if lanes_file.is_file():
+                try:
+                    lanes = (targets_mod.read_json(lanes_file) or {}).get("lanes") or []
+                except Exception:
+                    lanes = []
+            lane_summaries = list((d / "work" / "lane").glob("*/summary.json")) if (d / "work" / "lane").is_dir() else []
+            if agent_started and not lanes and not lane_summaries:
+                warn.append(
+                    "lanes: 存在 agent_started 靶机但 state/lanes.json 为空且无 work/lane 产物"
+                    "（疑似主 agent 单独解题；非单命令题必须派 ctf-* lane）"
+                )
+        except Exception:
+            pass
 
     findings = credscan.scan_solve(d)
     if findings:

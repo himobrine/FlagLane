@@ -28,16 +28,36 @@ scripts/credscan.py                 扫描 solve 记录中的疑似凭据（--st
 scripts/guard.py                    凭据路径 guard（.env / auth.json / *.enc.json 等 deny）
 scripts/events.py                   state/events.jsonl 事件流：emit / list / validate / replay
 scripts/replay.py                   按 task_id 重建决策链（events 的 replay 包装）
-scripts/ctf_scheduler.py            外部调度器：队列、方向配额、timebox、429 冷却/重试
+scripts/ctf_scheduler.py            调度器：队列、方向配额、timebox、429 冷却/重试、闸门令牌(acquire/renew/release)、env/负载闸门、例外人工 gate
+scripts/sysload.py                  负载采样与滞回闸门（CPU=loadavg1/核数，内存=(Total-Available)/Total）
+scripts/lane_report.py              子代理侧上报：work/lane/<id>/ 的 summary.json / events.jsonl / progress.md
+scripts/lane_board.py               leader 侧：register / merge / render / check-drift（走偏与循环检测）
 scripts/model_probe.py              模型端点 probe、Retry-After 解析、候选池冷却切换
 scripts/local_tools.py              本地确定性工具：hash / base64 / hex / regex / fingerprint
 scripts/auto_submit.py               P2 可选自动提交：候选校验 / 幂等 / 限次限速 / 审计（默认关闭）
 scripts/platforms/ctfd.py           CTFd submit_flag 适配器（凭据只读环境变量）
-scripts/nssctf.py                   NSSCTF 登录/每日题检测/人工确认拉题（默认只检测不建题）
+scripts/platforms/env.py            全平台靶机/环境适配提示（未知/定制平台回落 generic，不设白名单）
+scripts/targets.py                  全平台靶机生命周期记录：state/targets.json（启动/清理配方/销毁验证）
+scripts/contest_page.py             当前比赛页面题目快照/更新对比（新增/变更/移除/资源分类，不查其他页面）
+scripts/attachment_triage.py        附件静态体检（sha256/file/strings/归档/exiftool/binwalk，不执行附件）
+scripts/nssctf.py                   NSSCTF 登录/每日题检测/提交重试状态机（梯度退避/平台等待/人工选择卡）
+scripts/nssctf_submit.py            人工脚本强提（rtoken/登录回退；仅由人 shell 执行，leader 不执行）
+scripts/retry_policy.py             瞬时失败等待策略：5/10/20/40/60s，平台明确等待优先
 scripts/login_flow.py               登录协作 FSM：IDLE/AGENT_LOGIN/AWAITING_HUMAN/… + collab.jsonl
 ctf.config.json                     时间盒、强模型用途、STATE 行数、fact 上限、scheduler/model_probe/auto_submit 默认值
 tests/test_factgraph.py             回滚 / mission / STATE / CLI / 工具脚本的回归测试
 tests/test_scheduler_events.py      凭据扫描 / 事件流 / probe / scheduler / 本地工具测试
+tests/test_parallel_config.py       并行配置默认值与校验
+tests/test_gate_tokens.py           闸门令牌 / env 槽位 / 负载闸门 / TTL / 限流
+tests/test_lane_report.py           子代理上报与路径安全
+tests/test_human_gate.py            走偏检测 / 例外人工闸门 / 状态行
+tests/test_state_recovery.py        调度状态恢复与 v1 迁移
+tests/test_e2e_parallel.py          并行流程端到端（含 happy path 零闸门）
+tests/test_targets.py               全平台靶机记录 / 清理配方 / 销毁校验 / env release 闸门
+tests/test_contest_page.py          比赛页面题目快照 / 更新 diff / 资源分类 / 仅当前比赛页范围
+tests/test_attachment_triage.py     附件静态体检输出与安全边界
+tests/test_retry_policy.py          梯度等待 / 60s 上限 / 平台等待解析
+tests/test_nssctf_submit.py         人工强提脚本（凭据不泄露 / 干跑 / 登录回退）
 vendor/ctf-skills-main/             上游原样快照（不参与运行）
 vendor/VENDOR.md                    来源、改动记录、升级流程
 ```
@@ -99,9 +119,49 @@ python3 -m unittest discover tests -v
 外部调度器（P1）与事件流（P2）：
 
 ```bash
+# 并行闸门：派发前 acquire，结束 release（env 槽位按题目计，默认 1；附件题走独立 attachment_slots + 负载闸门）
+python3 scripts/ctf_scheduler.py acquire --solve 题目名 --resource-type env --lane-id 题目名-L1
+python3 scripts/ctf_scheduler.py acquire --solve 题目名 --resource-type attachment --lane-id 题目名-L1
+python3 scripts/ctf_scheduler.py renew   --token tok-0001
+python3 scripts/ctf_scheduler.py release --token tok-0001 --reason done
+
+# 当前比赛页面题目核对：先读该页全部题目，用户提示更新时重新读取同一页并比 diff
+python3 scripts/contest_page.py sync "<比赛页URL>" --platform custom-ctf \
+  --data-file work/contest-page.json --json
+
+# 附件静态体检（含附件/混合题先跑；纯附件题体检后立即并行派 lane，不占 env 槽位）
+python3 scripts/attachment_triage.py 题目名 solves/题目名/artifacts/chal.zip
+# 报告在 solves/题目名/artifacts/triage/report.{md,json}
+
+# 全平台靶机生命周期（环境题拿到 env 槽位后启动，启动即登记清理配方，完成先销毁再 release）
+python3 scripts/targets.py platform-info --platform custom-ctf   # 可选：常见开启/销毁文案提示
+python3 scripts/targets.py add 题目名 --platform ctf2 --url https://target \
+  --target-id <平台实例ID> --cleanup-kind browser_fetch --cleanup-method DELETE \
+  --cleanup-endpoint /api/v1/targets/<id>/ --cleanup-verify list_response
+python3 scripts/targets.py pending 题目名            # 无残留时 exit 0；有活跃靶机 exit 1
+python3 scripts/targets.py mark-destroyed 题目名 --target <local_id|target_id> --verified
+python3 scripts/targets.py list 题目名 --json
+
+# 子代理上报（mission.py 已注入；只写 work/lane/<lane_id>/）
+python3 scripts/lane_report.py event --solve 题目名 --lane 题目名-L1 --phase explore \
+  --message "probe" --action "curl /?x=1"
+python3 scripts/lane_report.py summary --solve 题目名 --lane 题目名-L1 \
+  --status running --last-summary "..." --confidence medium
+
+# leader 合并/状态行/走偏检测（默认全自动；中偏才 gate open）
+python3 scripts/lane_board.py register --solve 题目名 --lane 题目名-L1 --resource-type env
+python3 scripts/lane_board.py merge --solve 题目名
+python3 scripts/lane_board.py render --solve 题目名
+python3 scripts/lane_board.py check-drift --solve 题目名
+python3 scripts/ctf_scheduler.py gate open --solve 题目名 --lane 题目名-L1 --trigger stall --summary "..."
+python3 scripts/ctf_scheduler.py gate respond --solve 题目名 --lane 题目名-L1 \
+  --decision redirect --note "换方向"
+python3 scripts/ctf_scheduler.py gate check-timeouts
+python3 scripts/ctf_scheduler.py status --view
+
 # 入队一个 lane；command 可为 opencode run / wrapper，占位符 {task_id} {solve} {direction} {lane} {model}
 python3 scripts/ctf_scheduler.py enqueue --solve 题目名 --direction web --lane 1 \
-  --command 'opencode run "..."' --timeout-min 3
+  --command 'opencode run "..."' --timeout-min 3 --resource-type env
 python3 scripts/ctf_scheduler.py run --poll 0.2
 python3 scripts/ctf_scheduler.py status
 
@@ -118,7 +178,7 @@ python3 scripts/model_probe.py probe --base-url https://api.example.com/v1 \
 python3 scripts/local_tools.py fingerprint artifacts/sample.bin
 ```
 
-Firefox MCP 浏览器控制与 NSSCTF 流程（官方 `@playwright/mcp`，**不使用 rtoken**）：
+Firefox MCP 浏览器控制与 NSSCTF 流程（官方 `@playwright/mcp`，默认**不使用 rtoken**；仅人工选择的脚本强提例外）：
 
 - opencode 默认已配置 MCP server `firefox-browser`（见 `.opencode/opencode.json`）：
   - `--browser firefox`，headed 模式运行在 Kali `DISPLAY=:0`，人和代理操作同一个 Firefox 窗口；
@@ -151,13 +211,25 @@ python3 scripts/nssctf.py submit-mode set off     # 只记录，不提交
 # 4) 脚本/agent 传入提交信息（stdin JSON、--input 文件或 --solve 自动取 flag.txt）
 python3 scripts/nssctf.py submit-flag --solve solves/题目名
 cat sub.json | python3 scripts/nssctf.py submit-flag
-python3 scripts/nssctf.py submit-result --task sub-... --result accepted|rejected|error|manual_done
+python3 scripts/nssctf.py submit-result --task sub-... --result accepted|already_solved|rejected|manual_done --summary "..."
+
+# 5) 瞬时失败：梯度重试（首次 + 最多 5 次，5/10/20/40/60s，单次上限 60s）
+#    平台页面显示等待时间时按平台时间（可超过 60s）；rejected/验证码/未登录不重试
+python3 scripts/nssctf.py submit-fail --task sub-... --kind timeout|rate_limit|server_error|network \
+  --summary "请等待 37 秒后重试"
+python3 scripts/nssctf.py submit-retry --task sub-...   # 等到 next_retry_at 后输出 NEXT_ACTION: mcp_submit_once
+
+# 6) 5 次重试耗尽后由人选择（leader 只输出卡片/命令，不自动重试）
+python3 scripts/nssctf.py submit-decision --task sub-... --choice 1   # 手工提交
+python3 scripts/nssctf.py submit-decision --task sub-... --choice 2   # 只打印人工执行的 nssctf_submit.py 命令
 ```
 
 - 未登录时只输出“未检测到 NSSCTF 登入信息 + 手工登录提示”，不做自动填表/登录提交。
-- `submit-flag` 会自动从 `state/platform.json` 或 `00-brief.md` 的 `平台题号`/`题目链接` 补全 challenge_id/url；缺少 challenge_id 时拒绝创建残缺任务；已有 `pending_mcp` 任务会自动刷新缺失元数据。
-- `submit_mode.json` 位于 `solves/_platform/nssctf/`（人可控）；`mcp` 模式为每题只创建一个一次性任务 `state/submit_task.json`，MCP 只尝试提交一次；`submit-result` 支持 `accepted` / `already_solved` / `rejected` / `error` / `manual_done`；失败/无法确认时输出题目、链接、flag 让用户手工提交，不自动重试。
-- flag 确认后的固定顺序：会话第一行输出 `FLAG: <flag>` → 立即提交（`submit-flag` → MCP 提交一次 → `submit-result`）→ 派 `ctf-writeup` 子代理生成 `work/submission.draft.md` → 主 agent 复核复制到 `submission.md` → `check_solve` → `/wrap`。
+- `submit-flag` 会自动从 `state/platform.json` 或 `00-brief.md` 的 `平台题号`/`题目链接` 补全 challenge_id/url；缺少 challenge_id 时拒绝创建残缺任务；已有 `pending_mcp`/`waiting_retry`/`human_decision` 任务会返回原任务并刷新缺失元数据，不重复创建。
+- `submit_mode.json` 位于 `solves/_platform/nssctf/`（人可控）；`mcp` 模式每题只创建一个任务 `state/submit_task.json`。瞬时失败用 `submit-fail` 记录（只允许 timeout/rate_limit/server_error/network），等待策略统一由 `scripts/retry_policy.py` 计算：本地退避 5/10/20/40/60s（单次上限 60s），平台给出具体等待时优先且不截断。`submit-retry` 会睡到 `next_retry_at` 才允许再次 MCP 提交；`submit-result --result error` 也会进入同一重试策略。明确 `rejected`、验证码、未登录不重试，直接转人工卡片。
+- 5 次重试（共 6 次尝试）仍失败：状态变为 `human_decision`，输出 `[HUMAN_DECISION_REQUIRED]` 选择卡：`1. 手工提交`、`2. 使用脚本强行提交`。选 2 时 `submit-decision --choice 2` 只打印 `python3 scripts/nssctf_submit.py <solve> --pid <id> --yes`；该命令**只能由人本人在 shell 执行**，leader 不执行脚本、不读取 token/凭据文件。
+- `nssctf_submit.py` 是人工强提脚本：凭据从 `NSSCTF_RTOKEN` / `~/.ctf-tools/nssctf_rtoken` / `--token-file` 读取，缺失时才回退到 `~/.ctf-tools/nssctf_cred.json` 或环境变量登录；不打印/不写入 solve、日志或事实。
+- flag 确认后的固定顺序：会话第一行输出 `[题目结束] <题目名>（FLAG: <flag>）` → 立即提交（`submit-flag` → MCP → 必要时 `submit-fail`/`submit-retry` → 耗尽后人工选择）→ 派 `ctf-writeup` 子代理生成 `work/submission.draft.md` → 主 agent 复核复制到 `submission.md` → `check_solve` → `/wrap`。
 - 提交记录写题目 `state/events.jsonl`（`flag_submit_*`）与 `journal.md`；平台审计写 `solves/_platform/nssctf/events.jsonl`；不保存任何 token/cookie。
 
 可选自动提交（P2，默认关闭；LLM 不直接调用）：

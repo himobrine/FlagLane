@@ -33,6 +33,14 @@ def copy_scripts(dest: Path) -> Path:
         shutil.copy2(path, scripts / path.name)
     for path in SCRIPTS.glob("*.sh"):
         shutil.copy2(path, scripts / path.name)
+    platforms = SCRIPTS / "platforms"
+    if platforms.is_dir():
+        shutil.copytree(
+            platforms,
+            scripts / "platforms",
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
     return scripts
 
 
@@ -284,6 +292,10 @@ class TestScheduler(WorkspaceCase):
             runner=runner,
             clock=clock,
             sleep=lambda _s: None,
+            load_reader=lambda: {
+                "loadavg1": 0.1, "cpu_count": 8,
+                "mem_total_kb": 1000, "mem_available_kb": 700,
+            },
         )
         return sched, runner, clock
 
@@ -306,6 +318,34 @@ class TestScheduler(WorkspaceCase):
         runner.handles[sched.state["tasks"][1]["id"]].rc = 0
         sched.tick()
         self.assertEqual(sorted(t["status"] for t in sched.state["tasks"]), ["done", "done"])
+
+    def test_queued_attachment_starts_when_normal_lanes_full(self) -> None:
+        sched, runner, _ = self._make(
+            max_lanes_total=2, max_hypothesis_lanes=2, attachment_slots=1, env_slots=2
+        )
+        env_solve = self.make_solve("envfull")
+        att_solve = self.make_solve("attfree")
+        for i in range(2):
+            sched.enqueue(
+                "envfull", "web", solve_dir=str(env_solve), command="true",
+                max_retries=0, resource_type="env", kind="tool",
+            )
+        sched.enqueue(
+            "attfree", "web", solve_dir=str(att_solve), command="true",
+            max_retries=0, resource_type="attachment", kind="tool",
+        )
+        sched.tick()
+        running = {t["solve"] for t in sched.state["tasks"] if t["status"] == "running"}
+        self.assertEqual(running, {"envfull", "attfree"})
+        self.assertEqual(len(runner.started), 3)
+        # a second attachment task waits on the independent attachment quota
+        sched.enqueue(
+            "attfree", "web", solve_dir=str(att_solve), command="true",
+            max_retries=0, resource_type="attachment", kind="tool",
+        )
+        sched.tick()
+        queued = [t for t in sched.state["tasks"] if t["status"] == "queued"]
+        self.assertEqual(len(queued), 1)
 
     def test_timeout_parks_and_records_decision(self) -> None:
         sched, runner, clock = self._make()

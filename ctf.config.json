@@ -34,7 +34,44 @@
       "misc": 2
     },
     "poll_seconds": 0.2,
-    "command_template": ""
+    "command_template": "",
+    "env_slots": 4,
+    "attachment_slots": 4,
+    "env_slots_source": "human_confirmed",
+    "lane_ttl_min": 20,
+    "throttle_max_lanes": 1,
+    "parallelism": {
+      "mode": "auto",
+      "load_sampler": {
+        "interval_seconds": 5,
+        "window_seconds": 30
+      },
+      "attachment_load_thresholds": {
+        "cpu_percent": 85,
+        "memory_percent": 80
+      },
+      "resume_margin_percent": 10,
+      "cooldown_seconds": 30,
+      "heartbeat_seconds": 30,
+      "summary_max_tokens": 200
+    },
+    "human_gate": {
+      "triggers": [
+        "stall",
+        "loop",
+        "resource"
+      ],
+      "max_per_problem": 1,
+      "timeout_minutes": 15,
+      "timeout_action": "park"
+    },
+    "drift": {
+      "no_new_fact_progress_events": 5,
+      "loop_repeat_threshold": 3,
+      "oscillation_rounds": 2,
+      "resource_multiplier": 2.0,
+      "baseline": "default_lane_timeout_min"
+    }
   },
   "model_probe": {
     "candidates": [],

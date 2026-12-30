@@ -1,0 +1,388 @@
+FlagLane 并行解题与人工协同增强 PRD
+项目	内容
+文档名称	FlagLane 并行解题与人工协同增强 PRD
+版本	v0.3（修订版）
+日期	2026-12-30
+关联项目	https://github.com/himobrine/FlagLane
+状态	待评审
+修订说明	v0.2 依据对现有代码（ctf_scheduler.py / AGENTS.md / opencode v2.6.7）的核对，修正了“子代理物理中断”“显示层不进上下文”“子代理写 state”等与现状冲突的表述；新增调度器闸门接口、状态恢复、交互入口三个 FR；重排了 P0 与里程碑。v0.3 明确“默认全自动、人工仅异常兜底”：删除常规检查点触发，人工闸门改为例外触发 + 人工可主动拉取，超时默认 park，并强化“钻牛角尖”循环检测信号。详见第 12 节。
+
+1. 背景与问题
+FlagLane 当前采用“一个主代理 ctf-leader 负责分诊、派发、记录，六个专业子代理负责解题”的架构。现有能力已具备任务队列、timebox、429 冷却、fact/state 等基础，但在实际使用中存在以下问题：
+
+环境数量不明确：平台侧可开启的题目环境数量通常有限，测试场景一般为 1，但系统缺少获取和约束该数量的机制。
+
+并行能力未充分释放：子代理具备并行执行的潜力，但缺少按题目资源类型分流和按硬件负载控制的闸门。
+
+闸门与现有调度器脱节：scripts/ctf_scheduler.py 当前只调度外部子进程，主 agent 通过 subagent 工具起的子会话不经过它，并发限制没有实际落点。
+
+人工介入方式不清晰：大部分流程由 AI 自主推进是正确的，人只需要在子代理“钻牛角尖”时介入；但系统缺少异常识别与可操作的兜底入口。
+
+会话可见性不足：子代理的阶段过程与进度需要显示，但全量回传会导致父会话上下文膨胀。
+
+Token 消耗随并行度上升：子代理完整输出回传父代理会显著增加 token，需要将“展示的信息量”与“进入模型上下文的信息量”分开控制。
+
+子代理走偏缺少修正闭环：需要检测走偏信号，并支持人工轻推、逻辑终止、换向、放弃和状态落盘。
+
+2. 目标与非目标
+2.1 目标
+支持多子代理并行解题，但保持单一主代理协调，不引入多主代理并行。
+
+主代理在分诊阶段判断题目资源类型：环境题或附件题。
+
+环境题并行度受人工确认的最大环境槽位数硬约束，默认值为 1；槽位按“题目环境”计数，不按 lane 计数。
+
+附件题并行度受本地系统负载动态约束，同时不得超过现有总 lane 上限（max_lanes_total、max_hypothesis_lanes）。
+
+所有派发都必须先经调度器闸门领取令牌，槽位与负载限制对 opencode 子会话真实生效。
+
+默认全自动、不设常规人工检查点；仅在走偏/循环等异常时触发人工闸门，支持“继续 / 换向 / 放弃”三态（放弃为逻辑终止），人也可随时主动介入。
+
+在会话中显示子代理的阶段过程和进度摘要（受摘要长度上限约束），完整过程按需钻取。
+
+优化 token：子代理写文件，父代理收指针；父上下文只保留有界的调度视图。
+
+支持走偏检测与人工修正，修正内容复用 factgraph 落盘为可追溯的 revision。
+
+调度状态可持久化并在重启后恢复。
+
+2.2 非目标
+不实现多个 ctf-leader 主代理实例并行。
+
+不将自动探测到的环境数量直接作为硬上限；自动探测只作为建议值。
+
+不要求人工对子代理每一步进行审批。
+
+不默认将子代理完整工具日志和完整推理回传父会话。
+
+不依赖任何“物理中止子代理”的 API（opencode v2.6.7 不提供）；不把实时 token 级流式显示作为本期目标。
+
+不在本期实现全平台配额 API 的完整适配。
+
+不在本期实现自定义 TUI 插件渲染；会话内状态行由主代理输出（M3 再评估插件）。
+
+3. 用户角色与术语
+角色	说明
+参赛者/操作者	确认环境数量、处理人工决策点、修正走偏子代理
+主代理 ctf-leader	分诊、资源类型判断、派发前领取闸门令牌、记录、人工闸门触发；唯一可写 state/、facts/、journal.md 的角色
+子代理 lane	实际执行某道题解题工作的专业子代理；只写 artifacts/ 与 work/
+调度器 ctf_scheduler.py	队列、闸门令牌（acquire/release）、timebox、冷却、状态记录
+术语	说明
+环境题 env	依赖远程地址/端口/平台实例的题目，受环境槽位约束
+附件题 attachment	仅依赖本地附件和工具的题目，受本地负载与总 lane 上限约束
+env_slot	一个“题目环境”槽位；同一道 env 题内的多个 lane 共享它占用的同一个槽位
+env_slots	人工确认的可用环境槽位数，环境题并行硬上限
+闸门令牌 gate token	调度器 acquire 成功后返回的凭证，release 时归还；无令牌不得派发
+人工闸门	在关键决策点等待人选择继续/换向/放弃的机制
+轻推	不中断执行流，通过下一次派发/提示注入修正方向
+逻辑终止	将 lane 标记 aborted、停止派发新任务且不再消费其结果；不宣称已杀死子代理进程
+revision	人工修正后落盘的状态变更记录，复用 factgraph 生成的 state/revision-*.md
+lane_id	形如 <题目名>-L<序号> 的稳定标识；与 opencode session_id 的映射见第 7 节
+
+4. 总体方案
+采用“单一主代理协调 + 多子代理并行 + 调度器闸门 + 分层可见性”方案：
+
+ctf-leader 分诊时判断题目资源类型，并生成调度描述（resource_type、是否已有 env_slot）。
+
+主代理派发任何 lane 前，必须调用 `ctf_scheduler.py acquire` 领取令牌：
+- 环境题：需要该题环境已持有 env_slot，或当前空闲 env_slot 数 > 0；活跃 env 题数不得超过 env_slots。同一题内多 lane 共享该题占用的槽位，题内并发上限受 max_hypothesis_lanes 约束。
+- 附件题：需要负载采样低于阈值且总 lane 数未达上限。
+- 未领取到令牌时 lane 进入等待队列，状态行显示等待原因。
+
+子代理在独立 lane 中执行，只向 `solves/题目名/work/lane/<lane_id>/` 写入 summary.json、events.jsonl、progress.md（符合“子代理只写 artifacts/work”的契约）。
+
+主代理在 lane 返回或处理心跳时，读取该 lane 的 summary.json，合并写入 `solves/题目名/state/summary.json`，并按 FR-07 输出不超过上限的状态行；不注入完整事件流。
+
+走偏信号由主代理按 FR-09 的确定性规则判定，触发轻推或人工闸门；人工修正复用 factgraph 落盘为 revision。
+
+`ctf_scheduler.py` 作为闸门与队列执行器，配置从 `ctf.config.json` 的 scheduler 段读取并与代码默认值合并；闸门状态持久化在 scheduler state 中。
+
+5. 功能需求
+FR-01 环境数量人工确认与自动探测辅助（P0）
+描述：启动调度前，系统提示用户确认 env_slots，默认值为 1。自动探测到的平台配额或本地容器槽位仅作为建议值展示，不得覆盖用户确认值。确认结果写入 ctf.config.json 的 scheduler.env_slots 与 env_slots_source。
+
+验收标准：
+
+用户未确认时，env_slots 取默认值 1，env_slots_source 为 default。
+
+自动探测结果以“建议值”展示，用户确认后写入配置，env_slots_source 为 human_confirmed。
+
+env_slots_source 只允许 default / human_confirmed / auto_suggested 三个值；非法值启动时报错。
+
+同时处于活跃状态的环境题（按不同题目计）任何时刻不超过 env_slots。
+
+FR-02 题目资源类型分诊（P0）
+描述：ctf-leader 在派发前判断题目为 env 或 attachment。存在远程地址/端口/实例信息判为 env（混合题按 env 处理）；仅有附件下载判为 attachment。判断结果写入题目调度描述。
+
+验收标准：
+
+每道题在入队前有 resource_type 字段，取值 env 或 attachment。
+
+分诊结果可在状态行与 state/latest.md 中查看。
+
+无法判断时默认按 env 保守处理，并在状态行标记待人工确认；人工可改为 attachment。不得默认放开附件题并行。
+
+FR-03 调度器闸门令牌接口（P0）
+描述：ctf_scheduler.py 新增准入闸门子命令，作为 FR-04、FR-05 的唯一执行落点，主代理派发前必须调用。
+
+验收标准：
+
+`acquire --solve <名> --resource-type env|attachment --lane-id <id>` 输出 JSON：granted、token_id、wait_reason（未授予时必填，如 env_slots_full / load_high / max_lanes）。
+
+granted=false 时不得派发该 lane；等待原因写入状态行。
+
+`release --token <token_id>` 归还槽位并触发队列中下一个可派发项自动授予。
+
+令牌状态写入 scheduler state.json，进程重启后可恢复；重复 release 不重复释放。
+
+FR-04 环境题并行闸门（P0）
+描述：环境题 lane 按题目环境占用 env_slot。活跃环境题数达到 env_slots 时，新环境题 acquire 返回等待；已持有槽位的题目内新 lane 不受此限，但受 max_hypothesis_lanes 约束。
+
+验收标准：
+
+当 env_slots=1 时，同时最多 1 道环境题处于执行态；同一题内允许多个假设 lane（不超过 max_hypothesis_lanes）。
+
+同题多 lane 不重复占用环境槽位；该题所有 lane 结束后 release 才归还槽位。
+
+释放槽位后，队列中下一个环境题自动授予令牌。
+
+等待原因在状态行中可见。
+
+FR-05 附件题动态负载并行（P0）
+描述：附件题 lane 不受 env_slots 约束，受本地系统负载与总 lane 上限约束。调度器周期性采样（默认 5s 间隔、30s 滑动窗口）：CPU 使用率 = 1 分钟 loadavg / 逻辑核数；内存使用率 = (MemTotal - MemAvailable) / MemTotal。超过阈值时暂停授予新附件题令牌；低于阈值减去恢复余量并持续一个冷却期后恢复授予，避免阈值附近抖动。
+
+验收标准：
+
+CPU 或内存超过阈值时不授予新附件题令牌，wait_reason=load_high。
+
+负载回落到恢复阈值以下并经过冷却时间后自动恢复授予。
+
+附件题并发始终满足 min(负载允许数, max_lanes_total - 活跃 lane 数)。
+
+系统不因并行附件题出现持续不可响应；指标与采样周期可配置。
+
+FR-06 例外人工闸门（P0）
+描述：默认全自动，不设常规人工检查点；正常解题流程中零闸门调用。仅在 FR-10 判定中偏/大偏、资源异常等“钻牛角尖”异常时触发人工闸门，人选择“继续 / 换向 / 放弃”。每道题系统触发最多 human_gate.max_per_problem 次（默认 1，可配置 2）。人还可随时主动介入：不要求先 open，直接调用 `ctf_scheduler.py gate respond --solve <名> --lane <id> --decision continue|redirect|abort --note "..."`，记为 trigger=human_initiated，不计入 max_per_problem 配额。v1 交互形态：主代理在会话中输出三选项提示（question 工具可用则用），命令落盘。决定写入 state/decisions.md 与 state/gates.json。
+
+验收标准：
+
+触发条件仅限异常类：停滞（无新 FACT）、轻推后仍无进展、循环/重复信号、资源异常、confidence=low 升级；不存在“首次进展汇报”等常规触发。
+
+正常路径（无异常）端到端测试中断言 0 条 human_gate_opened 事件，lane 不被暂停。
+
+人工闸门在会话中呈现明确的继续/换向/放弃三选项入口，并记录 decision、trigger 与时间。
+
+选择“放弃”：将该 lane 标记 aborted（逻辑终止），停止派发新任务与消费其结果，归还令牌，记录原因；不要求、也不宣称杀死子代理进程。
+
+选择“换向”：修正指令写入该 lane 的 work/lane/<lane_id>/steer.md 并生成 revision；后续由主代理用携带修正上下文的新任务续跑，不要求同一子代理进程从头再来。
+
+选择“继续”：恢复该 lane 的后续派发，重置走偏计数。
+
+等待人工响应超过 human_gate.timeout_minutes（默认 15）时按 timeout_action 处理，默认 park：该 lane 标记 parked、停止消费、释放令牌与槽位，不阻塞其他 lane；人回来后可 respond 恢复（重新 acquire）或 redirect/abort。timeout_action 枚举 park|continue|abort。
+
+同题同时只开一个闸门，重复触发去重；人工主动介入不占配额。
+
+FR-07 子代理过程显示（P1）
+描述：会话中显示每个 lane 的阶段过程摘要（分诊、方向选择、工具阶段、发现、停滞）与进度。机制（v1）：子代理将结构化事件写入 work/lane/<lane_id>/events.jsonl；主代理在 lane 返回/心跳时读取并合并到 state/progress.md，并在会话中输出保持信息量的单行状态；完整过程保留在子会话与 progress.md 中按需钻取。事件流原文不注入父会话。
+
+验收标准：
+
+每个 lane 有结构化事件流（events.jsonl，每行一个 JSON 事件），合并后写入 state/progress.md。
+
+会话中每个 lane 在有变化或异常时输出一行状态，格式见状态行字段；无变化不重复输出；不含完整工具日志与推理。
+
+心跳事件按 lane_id + 阶段做去重节流，30s 内相同摘要不重复输出。
+
+完整过程可从状态行指向的 work/lane/<lane_id>/progress.md 或子会话钻取。
+
+FR-08 子代理进度与状态行（P1）
+描述：每个 lane 显示一行状态，包含 lane_id、题目、resource_type、status、elapsed、last_summary、needs_human。状态行来源为 state/summary.json 的结构化字段，受 summary_max_tokens 上限约束（默认 200 token/行）；超限时截断摘要并保留指针。
+
+验收标准：
+
+状态行随进度更新且不刷屏；需要人工的 lane 有明确 needs_human 标记。
+
+状态行来自 summary.json 字段，不来自全文日志。
+
+父会话上下文增量上界为 O(状态行输出次数 × summary_max_tokens)，不随子代理工具调用数线性增长。
+
+FR-09 Token 优化与上下文隔离（P0）
+描述：子代理将完整报告与过程写入 solves/题目名/work/lane/<lane_id>/ 下的文件，主代理只接收文件指针和一句状态摘要。父代理上下文只保留调度视图：resource_type、lane 状态、是否触发人工闸门、最后摘要行。显示层事件流不进入模型上下文。
+
+验收标准：
+
+父会话中每个 lane 只保留指针与不超过 summary_max_tokens 的短摘要，不保留完整工具调用日志。
+
+父会话 token 增长主要随 lane 状态输出次数增长，不随子代理工具调用数线性增长。
+
+摘要超限时只保留指针，不截断后注入原文。
+
+子代理写入路径限定在 work/lane/<lane_id>/ 与 artifacts/，不直接写 state/、facts/、journal.md。
+
+FR-10 走偏检测与人工修正（P0）
+描述：检测走偏/钻牛角尖信号并分级处置。确定性定义：一步 = 该 lane 的一条 progress 事件（子代理按 heartbeat_seconds 写入 events.jsonl）；无新 FACT = 该 lane 自上次重置以来 facts/index.json 条目数未增长；资源异常 = lane 已耗时超过 resource_multiplier × max(该题已完成 lane 的中位耗时, default_lane_timeout_min 分钟)；子代理不确定 = summary.json 的 confidence 为 low（枚举，不解析自由文本）。
+
+循环类信号（新增，针对“钻牛角尖”）：
+- 重复动作：同一标准化命令或工具签名连续出现 ≥ loop_repeat_threshold（默认 3）次；
+- 重复错误：同一错误指纹（归一化后的错误行哈希）重复 ≥ 3 次；
+- 方向震荡：在 A/B 两方向间来回切换 ≥ oscillation_rounds（默认 2）轮且无新 FACT。
+
+分级处置：
+- 轻偏（自动轻推，不打扰人）：首次命中无新 FACT 达 no_new_fact_progress_events（默认 5）步、重复动作/重复错误、方向震荡或 confidence=low → 系统只轻推一次：在下次派发提示中加入修正提示，不打断执行流，计数继续累计。
+- 中偏（通知人）：轻推后仍命中任一信号，或资源异常 → 触发 FR-06 例外人工闸门（系统触发，占配额）。
+- 大偏：人工选“放弃”或人工判定走偏 → 逻辑终止该 lane（同 FR-06 放弃语义），可人工接管或重新派发新 lane。
+
+人工修正内容由主代理复用 factgraph 落盘：新 fact（type=decision）与 state/revision-*.md；不新建 state/revisions/ 目录。
+
+验收标准：
+
+走偏信号与级别可在状态行识别（drift 字段与 last_summary）；同一 lane 的轻推只自动执行一次，之后命中直接升级中偏，不反复轻推烧 token。
+
+轻推不打断执行流；人工修正只作用于目标 lane，不误伤其他 lane。
+
+修正生成 factgraph revision（state/revision-*.md），后续分诊读取 state/latest.md 与 facts/index.json 时可见。
+
+终止一个 lane 不影响同题其他 lane 或其他题；若该题所有 lane 结束则 release 槽位。
+
+FR-11 状态恢复（P0）
+描述：scheduler state.json 持久化闸门令牌、env_slot 占用、等待队列、冷却时间与 gate 状态；主代理的 state/summary.json、state/gates.json、state/lanes.json（lane_id ↔ session_id 映射）均为追加/覆盖式 JSON，可重建调度视图。
+
+验收标准：
+
+scheduler 进程重启后，未过期令牌与槽位占用恢复；对应子进程已不存在的令牌自动回收并记录。
+
+主代理重启后读取 state/latest.md、state/summary.json、state/gates.json 可恢复调度视图；不重读完整 journal.md。
+
+lane_id 与 opencode session_id 映射可在 state/lanes.json 查到。
+
+FR-12 配置与审计（P1）
+描述：ctf.config.json 增加并行、负载、人工闸门、走偏、摘要配置；与代码 DEFAULT_SCHEDULER 合并，配置优先，新增字段均有默认值；旧配置缺少新字段时按保守默认（env_slots=1）运行。调度事件、人工决策、revision 可审计。
+
+验收标准：
+
+配置可覆盖 env_slots、负载阈值与采样参数、人工闸门频率与超时、走偏阈值、摘要长度；非法值启动报错。
+
+调度事件（lane_started、lane_progress、lane_stalled、human_gate_opened、human_decision、lane_finished、lane_aborted、gate_waiting）写入 state/events.jsonl 与 scheduler 日志。
+
+人工决策、轻推、修正 revision 有记录可查。
+
+6. 配置示例
+json
+{
+  "scheduler": {
+    "max_lanes_total": 4,
+    "max_hypothesis_lanes": 3,
+    "env_slots": 1,
+    "env_slots_source": "human_confirmed",
+    "parallelism": {
+      "mode": "auto",
+      "load_sampler": {
+        "interval_seconds": 5,
+        "window_seconds": 30
+      },
+      "attachment_load_thresholds": {
+        "cpu_percent": 85,
+        "memory_percent": 80
+      },
+      "resume_margin_percent": 10,
+      "cooldown_seconds": 30,
+      "heartbeat_seconds": 30,
+      "summary_max_tokens": 200
+    },
+    "human_gate": {
+      "triggers": ["stall", "loop", "resource"],
+      "max_per_problem": 1,
+      "timeout_minutes": 15,
+      "timeout_action": "park"
+    },
+    "drift": {
+      "no_new_fact_progress_events": 5,
+      "loop_repeat_threshold": 3,
+      "oscillation_rounds": 2,
+      "resource_multiplier": 2.0,
+      "baseline": "default_lane_timeout_min"
+    }
+  }
+}
+
+7. 关键数据与事件
+子代理写入（work/ 下，符合 AGENTS.md 写入者契约）：
+- solves/题目名/work/lane/<lane_id>/summary.json：结构化摘要 {lane_id, problem, resource_type, status, elapsed, last_summary, confidence, needs_human, updated_at}
+- solves/题目名/work/lane/<lane_id>/events.jsonl：阶段事件流，每行一个结构化 JSON
+- solves/题目名/work/lane/<lane_id>/progress.md：过程记录，供按需查看
+- solves/题目名/work/lane/<lane_id>/steer.md：人工换向指令
+
+主代理写入（唯一写入者）：
+- solves/题目名/state/summary.json：合并后的 lane 摘要视图
+- solves/题目名/state/gates.json：人工闸门状态与决定
+- solves/题目名/state/lanes.json：lane_id ↔ session_id ↔ 令牌映射
+- solves/题目名/state/progress.md：合并后的过程记录（可钻取）
+- solves/题目名/state/revision-*.md：由 factgraph 生成，复用现有机制
+- solves/题目名/state/decisions.md、state/events.jsonl：决策与审计
+
+调度器状态：work/scheduler/state.json（令牌、槽位、队列、冷却、gate 状态）
+
+调度事件：lane_started、lane_progress、lane_stalled、human_gate_opened、human_decision、lane_finished、lane_aborted、lane_parked、gate_waiting、gate_granted、gate_released
+
+状态行字段：lane_id、problem、resource_type、status、elapsed、last_summary、needs_human、drift
+
+本 PRD 落地时需同步修订 AGENTS.md：目录契约（新增 work/lane/<lane_id>/ 与 state/summary.json、gates.json、lanes.json、progress.md）、调度器闸门调用为派发前置步骤。
+
+8. 技术落点与依赖
+模块	改动
+ctf-leader	增加资源类型分诊、派发前 acquire/release 闸门调用、人工闸门触发与 question 交互、状态行输出、走偏计数与 revision 落盘
+ctf_scheduler.py	增加 acquire/release/gate respond 子命令；env 槽位（按题目计）与附件负载闸门；负载采样；gate 与冷却状态持久化；status --view 输出状态行视图
+new_solve.py	增加 --resource-type，初始化 work/lane/ 模板目录
+ctf.config.json	增加并行、负载、人工闸门、走偏、摘要配置；加载时与 DEFAULT_SCHEDULER 合并校验
+factgraph.py	人工修正复用现有 add/invalidate 生成 state/revision-*.md；必要时增加 revision 触发类型
+model_probe.py	限流信号联动全局并行度下调（降低可授予令牌数），复用现有冷却
+AGENTS.md	同步写入者契约与目录契约、调度器调用规则
+opencode 能力	仅依赖：subagent 工具、question 工具、session resume/reuse（如不可用，降级为新派发 lane 并携带 steer.md）；不依赖子代理物理中止 API，不依赖 permission.evaluate/TUI 中断钩子
+
+依赖验证（M0 完成）：
+1) 验证 opencode v2.6.7 中 question 工具与 subagent 续跑/复用子会话的实际行为；
+2) “逻辑终止”不依赖进程杀死，验收不得要求子代理进程退出；
+3) 会话内状态行由主代理输出，计入 token 预算，不再宣称“显示零上下文”。
+
+9. 非功能需求
+可靠性：人工闸门和走偏修正不导致其他 lane 误停；调度状态可恢复（FR-11）；终止一个 lane 只影响该 lane。
+
+性能：附件题并行不得导致系统持续不可响应；负载阈值、采样窗口、冷却与恢复余量可配置；CPU/内存口径固定为第 FR-05 条定义。
+
+安全：人工修正、轻推、权限 deny 均记录审计；不执行未授权工具调用；子代理写入范围仅限 work/ 与 artifacts/。
+
+可观测性：每个 lane 的状态、等待原因、人工决策、revision 可查；状态行有界（summary_max_tokens）。
+
+兼容性：未配置新字段时采用保守默认值，env_slots=1、mode=auto、timeout_action=park；旧配置可直接加载。
+
+10. 里程碑
+阶段	范围
+M0	配置合并与校验（FR-01 配置侧）、资源类型分诊 FR-02、闸门令牌接口 FR-03、交互入口与落盘、opencode 能力验证 spike、AGENTS.md 契约同步
+M1	环境题闸门 FR-04、附件题负载闸门 FR-05、Token 优化与上下文隔离 FR-09、状态恢复 FR-11、走偏检测 FR-10（提前，含循环信号检测器）
+M2	例外人工闸门 FR-06、走偏修正闭环 FR-10、过程显示 FR-07、进度状态行 FR-08、审计与配置 FR-12；P0 全部收口
+M3	指标完善、平台配额探测建议值增强、TUI 插件渲染评估（P1 增强）
+
+11. 开放问题
+平台侧环境配额自动探测的优先级和适配范围（不影响 FR-01 默认值）。
+
+附件题负载阈值是否需要按题目类别分别校准。
+
+循环检测阈值（loop_repeat_threshold / oscillation_rounds）是否需要按题型校准。
+
+超大规模题量下是否需要多主代理，本期不做但保留评估。
+
+会话内状态行未来是否改为 opencode 插件/独立 pane 渲染，以进一步降低父上下文占用。
+
+12. 评审记录（v0.2 已处理）
+- 子代理无法物理中止 → 全部改为逻辑终止（FR-06、FR-10 验收重写），删除对 permission.evaluate 钩子与 TUI 单 lane 中断的依赖。
+- 调度器与 opencode 子代理脱节 → 新增 FR-03 acquire/release 令牌接口，作为 FR-04/FR-05 的执行落点。
+- 显示层机制未定义 → FR-07/FR-08 明确 v1 为“子代理写 events.jsonl → 主代理合并输出有界状态行”，不计入零上下文。
+- 写入者契约冲突 → 子代理只写 work/lane/<lane_id>/，主代理合并写 state/；新增目录契约同步项。
+- env_slots 语义 → 明确按题目环境计槽位，同题多 lane 共享。
+- 负载指标口径、走偏定义、闸门超时、状态恢复、交互形态、里程碑排序、配置合并规则均已补全。
+- v0.3 追加：人工闸门定位改为“默认全自动、异常才叫人”，删除首次进展汇报等常规触发；支持人工主动介入（不占配额）；超时默认 park（停该 lane、释放令牌）；新增循环/重复/震荡检测信号与“轻推只做一次”的升级规则；走偏检测提前到 M1。
+
+13. 变更记录
+v0.1 初稿，2026-12-30。
+v0.2 根据代码与 AGENTS.md 核对结果修订：修正不可实现的终止/中断/钩子表述；新增 FR-03 闸门令牌接口、FR-11 状态恢复；重写 FR-05/06/07/08/09/10/12；重排里程碑使 P0 在 M2 前收口；补充与现有 factgraph、目录契约、配置默认值的衔接。
+v0.3 明确“默认全自动、人工仅异常兜底”：FR-06 改为例外人工闸门（异常触发、人工可主动拉取、超时 park）；FR-10 增加重复动作/重复错误/方向震荡检测与单次轻推规则；配置默认值、事件枚举、里程碑同步调整。

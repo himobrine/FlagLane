@@ -366,6 +366,187 @@ class NssCase(unittest.TestCase):
         self.assertIn("already_solved",
                       (solve / "journal.md").read_text(encoding="utf-8"))
 
+    def _create_task(self, solve: Path) -> dict:
+        created = self.run_cli("submit-flag", "--solve", str(solve), "--json")
+        self.assertEqual(created.returncode, 0, created.stdout + created.stderr)
+        return json.loads(created.stdout)
+
+    def _advance_retry(self, solve: Path, tid: str) -> None:
+        """Drop the due timestamp so the CLI can clear waiting_retry without sleeping."""
+        task_path = solve / "state" / "submit_task.json"
+        saved = json.loads(task_path.read_text(encoding="utf-8"))
+        saved["next_retry_at"] = 0
+        saved["next_retry_at_iso"] = "1970-01-01T00:00:00+00:00"
+        task_path.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+        ready = self.run_cli("submit-retry", "--task", tid)
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        self.assertIn("NEXT_ACTION: mcp_submit_once", ready.stdout)
+
+    def _exhaust(self, solve: Path, tid: str) -> None:
+        for _ in range(5):
+            proc = self.run_cli("submit-fail", "--task", tid, "--kind", "timeout",
+                                "--summary", "page timeout")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self._advance_retry(solve, tid)
+        last = self.run_cli("submit-fail", "--task", tid, "--kind", "timeout",
+                            "--summary", "page timeout")
+        self.assertEqual(last.returncode, 4, last.stdout + last.stderr)
+
+    def test_transient_failure_gradient_retries_then_human_decision(self) -> None:
+        solve = self.make_solve()
+        self.login_ok()
+        task = self._create_task(solve)
+        tid = task["task_id"]
+        task_path = solve / "state" / "submit_task.json"
+        expected = [5, 10, 20, 40, 60]
+        for i, delay in enumerate(expected, start=1):
+            proc = self.run_cli("submit-fail", "--task", tid, "--kind", "timeout",
+                                "--summary", "navigation timeout")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn(f"WAIT_SECONDS: {delay}", proc.stdout)
+            self.assertIn("WAIT_SOURCE: gradient", proc.stdout)
+            self.assertIn(f"已安排第 {i}/5 次重试", proc.stdout)
+            saved = json.loads(task_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "waiting_retry")
+            self.assertEqual(saved["attempts"], i)
+            self.assertEqual(saved["retry_count"], i)
+            self.assertEqual(saved["last_wait_seconds"], delay)
+            self.assertEqual(saved["last_wait_source"], "gradient")
+            self.assertEqual(saved["last_failure_kind"], "timeout")
+            self.assertGreater(saved["next_retry_at"], 0)
+
+            early = self.run_cli("submit-retry", "--task", tid, "--no-wait")
+            self.assertEqual(early.returncode, 0, early.stdout + early.stderr)
+            self.assertIn("WAIT_SECONDS:", early.stdout)
+            self.assertIn("NEXT_ACTION: wait_then_mcp_submit", early.stdout)
+            self.assertEqual(json.loads(task_path.read_text(encoding="utf-8"))["status"],
+                             "waiting_retry")
+
+            # duplicate submit-flag must return the waiting task, never create a new one
+            dup = self.run_cli("submit-flag", "--solve", str(solve))
+            self.assertEqual(dup.returncode, 0, dup.stdout + dup.stderr)
+            self.assertIn(tid, dup.stdout)
+            self.assertIn("已有待执行任务，不重复创建", dup.stdout)
+            self.assertEqual(json.loads(task_path.read_text(encoding="utf-8"))["task_id"], tid)
+
+            self._advance_retry(solve, tid)
+            self.assertEqual(json.loads(task_path.read_text(encoding="utf-8"))["status"],
+                             "pending_mcp")
+
+        last = self.run_cli("submit-fail", "--task", tid, "--kind", "timeout",
+                            "--summary", "still timing out")
+        self.assertEqual(last.returncode, 4, last.stdout + last.stderr)
+        self.assertIn("[HUMAN_DECISION_REQUIRED]", last.stdout)
+        self.assertIn("1. 手工提交", last.stdout)
+        self.assertIn("2. 使用脚本强行提交", last.stdout)
+        self.assertIn("已执行尝试：6 次", last.stdout)
+        saved = json.loads(task_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "human_decision")
+        self.assertEqual(saved["attempts"], 6)
+        self.assertEqual(saved["retry_count"], 5)
+        self.assertIsNone(saved["next_retry_at"])
+        self.assertEqual(len(saved["failure_history"]), 6)
+        events = [e["event"] for e in self.solve_events(solve)]
+        self.assertEqual(events.count("flag_submit_retry_scheduled"), 5)
+        self.assertIn("flag_submit_retry_exhausted", events)
+        self.assertIn("flag_submit_manual_required", events)
+        journal = (solve / "journal.md").read_text(encoding="utf-8")
+        self.assertIn("重试 5 次后仍失败", journal)
+
+        # exhausted task is returned as-is and never silently retried
+        again = self.run_cli("submit-flag", "--solve", str(solve))
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("[HUMAN_DECISION_REQUIRED]", again.stdout)
+        self.assertIn(tid, again.stdout)
+        self.assertEqual(json.loads(task_path.read_text(encoding="utf-8"))["task_id"], tid)
+
+    def test_platform_specified_wait_overrides_gradient_cap(self) -> None:
+        solve = self.make_solve("nssctf-4601-wait")
+        self.login_ok()
+        task = self._create_task(solve)
+        tid = task["task_id"]
+        first = self.run_cli("submit-fail", "--task", tid, "--kind", "rate_limit",
+                             "--summary", "操作频繁，请等待 37 秒后重试")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("WAIT_SECONDS: 37", first.stdout)
+        self.assertIn("WAIT_SOURCE: platform", first.stdout)
+        saved = json.loads((solve / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["last_wait_seconds"], 37.0)
+        self.assertEqual(saved["last_wait_source"], "platform")
+        self.assertEqual(saved["last_failure_kind"], "rate_limit")
+
+        self._advance_retry(solve, tid)
+        second = self.run_cli("submit-fail", "--task", tid, "--kind", "rate_limit",
+                              "--summary", "请等待 2 分钟后再试")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("WAIT_SECONDS: 120", second.stdout)
+        self.assertIn("WAIT_SOURCE: platform", second.stdout)
+        saved = json.loads((solve / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["last_wait_seconds"], 120.0)
+        self.assertGreater(saved["last_wait_seconds"], 60.0)
+
+        explicit = self.run_cli("submit-fail", "--task", tid, "--kind", "timeout",
+                                "--summary", "timeout", "--wait-seconds", "9")
+        self.assertEqual(explicit.returncode, 1, explicit.stdout + explicit.stderr)
+        self.assertIn("等待重试", explicit.stdout)
+
+    def test_error_result_enters_retry_and_explicit_rejected_does_not(self) -> None:
+        solve = self.make_solve("nssctf-4602-error")
+        self.login_ok()
+        task = self._create_task(solve)
+        err = self.run_cli("submit-result", "--task", task["task_id"], "--result", "error",
+                           "--summary", "gateway timeout", "--kind", "server_error")
+        self.assertEqual(err.returncode, 0, err.stdout + err.stderr)
+        self.assertIn("WAIT_SECONDS: 5", err.stdout)
+        saved = json.loads((solve / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "waiting_retry")
+        self.assertEqual(saved["last_failure_kind"], "server_error")
+
+        solve2 = self.make_solve("nssctf-4603-reject")
+        task2 = self._create_task(solve2)
+        rej = self.run_cli("submit-result", "--task", task2["task_id"], "--result", "rejected",
+                           "--summary", "flag incorrect")
+        self.assertEqual(rej.returncode, 1, rej.stdout + rej.stderr)
+        saved2 = json.loads((solve2 / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved2["status"], "failed")
+        self.assertEqual(saved2["attempts"], 1)
+        self.assertEqual(saved2["failure_history"], [])
+
+    def test_human_decision_manual_and_script_are_never_auto_executed(self) -> None:
+        solve = self.make_solve("nssctf-4604-manual")
+        self.login_ok()
+        t1 = self._create_task(solve)
+        self._exhaust(solve, t1["task_id"])
+        manual = self.run_cli("submit-decision", "--task", t1["task_id"], "--choice", "1")
+        self.assertEqual(manual.returncode, 0, manual.stdout + manual.stderr)
+        self.assertIn("请人工提交 flag", manual.stdout)
+        self.assertIn("NSSCTF{demo_flag}", manual.stdout)
+        saved = json.loads((solve / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "human_manual")
+        self.assertEqual(saved["human_choice"], "manual")
+
+        solve2 = self.make_solve("nssctf-4605-script", problem_id=4605)
+        t2 = self._create_task(solve2)
+        self._exhaust(solve2, t2["task_id"])
+        script = self.run_cli("submit-decision", "--task", t2["task_id"], "--choice", "2")
+        self.assertEqual(script.returncode, 0, script.stdout + script.stderr)
+        self.assertIn("[HUMAN_SCRIPT]", script.stdout)
+        self.assertIn("scripts/nssctf_submit.py", script.stdout)
+        self.assertIn("--pid 4605", script.stdout)
+        self.assertIn("--yes", script.stdout)
+        self.assertIn("leader 不执行", script.stdout)
+        self.assertNotIn("rtoken", script.stdout.lower())
+        saved2 = json.loads((solve2 / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved2["status"], "human_script")
+        self.assertEqual(saved2["human_choice"], "script")
+        self.assertNotIn("token", json.dumps(saved2, ensure_ascii=False).lower())
+        # recording the human's result finishes the task
+        done = self.run_cli("submit-result", "--task", t2["task_id"], "--result", "accepted",
+                            "--summary", "human-run script accepted")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        saved2 = json.loads((solve2 / "state" / "submit_task.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved2["status"], "accepted")
+
     def test_static_no_rtoken_or_login_endpoint(self) -> None:
         text = (self.scripts / "nssctf.py").read_text(encoding="utf-8")
         self.assertNotIn("rtoken", text.lower())
