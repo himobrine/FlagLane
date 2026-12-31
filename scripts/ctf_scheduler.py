@@ -44,6 +44,7 @@ import lane_board  # noqa: E402
 import model_probe  # noqa: E402
 import sysload  # noqa: E402
 import targets as targets_mod  # noqa: E402
+import time_axis  # noqa: E402
 
 DEFAULT_SCHEDULER = {
     "max_lanes_total": 4,
@@ -208,6 +209,7 @@ class Scheduler:
         self.load_reader = load_reader or sysload.read_system
         self.log_dir = Path(log_dir) if log_dir else self.state_path.parent / "logs"
         self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.history_path = self.state_path.parent / "history.jsonl"
         self.state = self._load()
         self.handles: dict[str, object] = {}
 
@@ -255,7 +257,24 @@ class Scheduler:
     def _resolve_solve_dir(self, solve: str) -> Path:
         return resolve_solve(solve)
 
+    def _history(self, event: str, payload: dict, status: str = "ok") -> None:
+        """Append-only scheduler history independent from the mutable state.json."""
+        try:
+            record = {
+                "ts": _iso(self.clock()),
+                "epoch": round(float(self.clock()), 3),
+                "event": event,
+                "status": status,
+                "payload": payload,
+            }
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.history_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except Exception as exc:  # history logging must never kill the scheduler
+            print(f"[WARN] scheduler history failed ({event}): {exc}", file=sys.stderr)
+
     def _emit_solve(self, solve_dir: Path, event: str, payload: dict, status: str = "ok") -> None:
+        self._history(event, {"solve": solve_dir.name, **(payload or {})}, status=status)
         if not solve_dir.is_dir():
             return
         try:
@@ -298,10 +317,20 @@ class Scheduler:
         self.state["tokens"] = kept
         for token in expired:
             solve_dir = Path(token.get("solve_dir") or self._resolve_solve_dir(token.get("solve", "")))
+            granted_epoch = token.get("granted_epoch")
+            if granted_epoch is None:
+                parsed = parse_iso(str(token.get("granted_at") or ""))
+                granted_epoch = parsed.timestamp() if parsed is not None else None
+            held = max(0.0, now - float(granted_epoch)) if granted_epoch is not None else 0.0
             self._emit_solve(
                 solve_dir,
                 "gate_released",
-                {"token": token.get("token_id"), "lane_id": token.get("lane_id"), "reason": "expired"},
+                {
+                    "token": token.get("token_id"),
+                    "lane_id": token.get("lane_id"),
+                    "reason": "expired",
+                    "held_seconds": round(held, 3),
+                },
             )
         self._rebuild_env_leases()
         self.save()
@@ -450,10 +479,19 @@ class Scheduler:
         if not verdict.get("allowed"):
             reason = verdict.get("wait_reason") or "max_lanes"
             waiting = list(self.state.get("waiting") or [])
-            already = any(
-                w.get("solve") == solve and w.get("lane_id") == lane_id and w.get("wait_reason") == reason
-                for w in waiting
+            previous = next(
+                (
+                    w for w in waiting
+                    if w.get("solve") == solve and w.get("lane_id") == lane_id
+                ),
+                None,
             )
+            already = bool(previous and previous.get("wait_reason") == reason)
+            first_at = (previous or {}).get("first_at") or (previous or {}).get("at") or _iso(now)
+            wait_since = (previous or {}).get("wait_since")
+            if wait_since is None:
+                parsed = parse_iso(str(first_at)) if not isinstance(first_at, (int, float)) else None
+                wait_since = parsed.timestamp() if parsed is not None else now
             waiting = [w for w in waiting if not (w.get("solve") == solve and w.get("lane_id") == lane_id)]
             waiting.append(
                 {
@@ -462,6 +500,9 @@ class Scheduler:
                     "resource_type": resource_type,
                     "wait_reason": reason,
                     "at": _iso(now),
+                    "first_at": first_at,
+                    "last_at": _iso(now),
+                    "wait_since": float(wait_since),
                 }
             )
             self.state["waiting"] = waiting[-100:]
@@ -470,7 +511,23 @@ class Scheduler:
                 self._emit_solve(
                     solve_dir,
                     "gate_waiting",
-                    {"lane_id": lane_id, "resource_type": resource_type, "wait_reason": reason},
+                    {
+                        "lane_id": lane_id,
+                        "resource_type": resource_type,
+                        "wait_reason": reason,
+                        "first_at": first_at,
+                    },
+                    status="error",
+                )
+                self._emit_solve(
+                    solve_dir,
+                    "gate_wait_start",
+                    {
+                        "lane_id": lane_id,
+                        "resource_type": resource_type,
+                        "wait_reason": reason,
+                        "first_at": first_at,
+                    },
                     status="error",
                 )
             return {
@@ -485,10 +542,32 @@ class Scheduler:
                 if resource_type == "env"
                 else None,
             }
+        waiting_before = list(self.state.get("waiting") or [])
+        wait_rec = next(
+            (w for w in waiting_before if w.get("solve") == solve and w.get("lane_id") == lane_id),
+            None,
+        )
+        wait_seconds = 0.0
+        if wait_rec:
+            first_at = wait_rec.get("first_at") or wait_rec.get("at")
+            parsed = parse_iso(str(first_at or ""))
+            wait_seconds = max(0.0, now - (parsed.timestamp() if parsed is not None else now))
         if verdict.get("existing"):
             token = verdict["token"]
-            self.state["waiting"] = [w for w in self.state.get("waiting") or [] if not (w.get("solve") == solve and w.get("lane_id") == lane_id)]
+            self.state["waiting"] = [w for w in waiting_before if not (w.get("solve") == solve and w.get("lane_id") == lane_id)]
             self.save()
+            if wait_rec:
+                self._emit_solve(
+                    solve_dir,
+                    "gate_wait_end",
+                    {
+                        "lane_id": lane_id,
+                        "token": token.get("token_id"),
+                        "resource_type": resource_type,
+                        "wait_reason": wait_rec.get("wait_reason"),
+                        "wait_seconds": round(wait_seconds, 3),
+                    },
+                )
             return {"granted": True, "token_id": token.get("token_id"), "wait_reason": None, "env_slot": None}
         n = int(self.state.get("next_token", 1))
         token_id = f"tok-{n:04d}"
@@ -504,17 +583,37 @@ class Scheduler:
             "direction": direction,
             "task_id": task_id,
             "granted_at": _iso(now),
+            "granted_epoch": now,
+            "wait_seconds": round(wait_seconds, 3),
             "expires_at": now + ttl * 60.0,
         }
         self.state["tokens"].append(token)
-        self.state["waiting"] = [w for w in self.state.get("waiting") or [] if not (w.get("solve") == solve and w.get("lane_id") == lane_id)]
+        self.state["waiting"] = [w for w in waiting_before if not (w.get("solve") == solve and w.get("lane_id") == lane_id)]
         self._rebuild_env_leases()
         self.save()
         self._emit_solve(
             solve_dir,
             "gate_granted",
-            {"lane_id": lane_id, "token": token_id, "resource_type": resource_type, "wait_reason": None},
+            {
+                "lane_id": lane_id,
+                "token": token_id,
+                "resource_type": resource_type,
+                "wait_reason": None,
+                "wait_seconds": round(wait_seconds, 3),
+            },
         )
+        if wait_rec:
+            self._emit_solve(
+                solve_dir,
+                "gate_wait_end",
+                {
+                    "lane_id": lane_id,
+                    "token": token_id,
+                    "resource_type": resource_type,
+                    "wait_reason": wait_rec.get("wait_reason"),
+                    "wait_seconds": round(wait_seconds, 3),
+                },
+            )
         env_slot = {"solve": solve, "lanes": list((self.state.get("env_leases") or {}).get(solve, []))} if resource_type == "env" else None
         return {"granted": True, "token_id": token_id, "wait_reason": None, "env_slot": env_slot}
 
@@ -524,8 +623,24 @@ class Scheduler:
         for token in self.state.get("tokens") or []:
             if token.get("token_id") == token_id:
                 ttl = float(ttl_min if ttl_min is not None else self.cfg.get("lane_ttl_min", 20))
+                old_expiry = token.get("expires_at")
                 token["expires_at"] = now + ttl * 60.0
+                token["renewed_at"] = _iso(now)
+                token["renew_count"] = int(token.get("renew_count", 0) or 0) + 1
                 self.save()
+                solve_dir = Path(token.get("solve_dir") or self._resolve_solve_dir(token.get("solve", "")))
+                self._emit_solve(
+                    solve_dir,
+                    "token_renewed",
+                    {
+                        "lane_id": token.get("lane_id"),
+                        "token": token_id,
+                        "resource_type": token.get("resource_type"),
+                        "old_expires_at": old_expiry,
+                        "expires_at": token["expires_at"],
+                        "renew_count": token["renew_count"],
+                    },
+                )
                 return {"renewed": True, "token_id": token_id, "expires_at": token["expires_at"]}
         return {"renewed": False, "token_id": token_id, "reason": "not_found"}
 
@@ -601,10 +716,20 @@ class Scheduler:
             self.save()
             for token in removed:
                 solve_dir = Path(token.get("solve_dir") or self._resolve_solve_dir(token.get("solve", "")))
+                granted_epoch = token.get("granted_epoch")
+                if granted_epoch is None:
+                    parsed = parse_iso(str(token.get("granted_at") or ""))
+                    granted_epoch = parsed.timestamp() if parsed is not None else None
+                held = max(0.0, now - float(granted_epoch)) if granted_epoch is not None else 0.0
                 self._emit_solve(
                     solve_dir,
                     "gate_released",
-                    {"token": token.get("token_id"), "lane_id": token.get("lane_id"), "reason": reason},
+                    {
+                        "token": token.get("token_id"),
+                        "lane_id": token.get("lane_id"),
+                        "reason": reason,
+                        "held_seconds": round(held, 3),
+                    },
                 )
         return {"released": bool(removed), "token_ids": [t.get("token_id") for t in removed], "reason": reason}
 
@@ -827,13 +952,14 @@ class Scheduler:
         state_dir = solve_dir / "state"
         state_dir.mkdir(parents=True, exist_ok=True)
         path = state_dir / "decisions.md"
-        created = parse_iso(task.get("created_at") or "")
-        elapsed = 0
-        if created is not None:
-            now_dt = datetime.fromtimestamp(self.clock()).astimezone()
-            elapsed = max(0, int((now_dt - created).total_seconds() // 60))
+        now = float(self.clock())
+        times = self._task_timing(task, now)
+        wall_min = max(0, int(times["wall_seconds"] // 60))
+        exec_min = max(0, int(times["effective_seconds"] // 60))
+        blocked = max(0, int(times["blocked_seconds"]))
         line = (
-            f"- {_iso(self.clock())} t+{elapsed}m action={action} "
+            f"- {_iso(now)} t+{exec_min}m t_wall=+{wall_min}m t_exec=+{exec_min}m "
+            f"blocked={blocked}s action={action} "
             f"task={task.get('id')} direction={task.get('direction')} "
             f"rule=scheduler note={note}\n"
         )
@@ -841,6 +967,12 @@ class Scheduler:
             fh.write(line)
 
     def _emit(self, task: dict, event: str, payload: dict | None = None, status: str = "ok") -> None:
+        full_payload = {
+            "task": task.get("id"),
+            "direction": task.get("direction"),
+            **(payload or {}),
+        }
+        self._history(event, {"solve": task.get("solve"), **full_payload}, status=status)
         solve_dir = self._solve_dir(task)
         if not solve_dir.is_dir():
             return
@@ -849,17 +981,36 @@ class Scheduler:
                 solve_dir,
                 event,
                 actor="scheduler",
-                payload={
-                    "task": task.get("id"),
-                    "direction": task.get("direction"),
-                    **(payload or {}),
-                },
+                payload=full_payload,
                 status=status,
                 task_id=task.get("task_id") or solve_dir.name,
                 now=_iso(self.clock()),
             )
         except Exception as exc:  # event logging must never kill the scheduler
             print(f"[WARN] event emit failed ({event}): {exc}", file=sys.stderr)
+
+    def _close_stage(self, task: dict, now: float) -> float:
+        """Accumulate the currently open stage and return its elapsed seconds."""
+        stage = task.get("stage")
+        since = task.get("stage_since")
+        elapsed = max(0.0, now - float(since)) if since is not None else 0.0
+        if stage == "queued":
+            task["queued_seconds"] = float(task.get("queued_seconds", 0.0) or 0.0) + elapsed
+        elif stage == "blocked":
+            task["blocked_seconds"] = float(task.get("blocked_seconds", 0.0) or 0.0) + elapsed
+        elif stage == "running":
+            task["exec_seconds"] = float(task.get("exec_seconds", 0.0) or 0.0) + elapsed
+        return elapsed
+
+    def _begin_stage(self, task: dict, stage: str, now: float, reason: str | None = None) -> float:
+        closed = self._close_stage(task, now)
+        task["stage"] = stage
+        task["stage_since"] = now
+        task["blocked_reason"] = reason if stage == "blocked" else None
+        return closed
+
+    def _task_timing(self, task: dict, now: float | None = None) -> dict:
+        return time_axis.task_times(task, float(now if now is not None else self.clock()))
 
     def _read_log_tail(self, task: dict, limit: int = 4000) -> str:
         log = task.get("log")
@@ -916,6 +1067,7 @@ class Scheduler:
         solve_dir: str | None = None,
         resource_type: str | None = None,
     ) -> dict:
+        now = float(self.clock())
         n = int(self.state.get("next_id", 1))
         task_id = f"t-{n:04d}"
         self.state["next_id"] = n + 1
@@ -948,18 +1100,26 @@ class Scheduler:
             "pid": None,
             "returncode": None,
             "log": None,
-            "created_at": _iso(self.clock()),
+            "created_at": _iso(now),
+            "created_epoch": now,
             "started_at": None,
             "started_epoch": None,
             "ended_at": None,
             "cooldown_until": None,
             "resource_type": resource_type,
             "token_id": None,
+            "queued_seconds": 0.0,
+            "blocked_seconds": 0.0,
+            "exec_seconds": 0.0,
+            "stage": "queued",
+            "stage_since": now,
+            "blocked_reason": None,
         }
         self.state["tasks"].append(task)
         self.save()
         self._decision(task, "enqueue", f"kind={kind} lane={lane}")
-        self._emit(task, "enqueue", {"kind": kind, "lane": lane})
+        self._emit(task, "enqueue", {"kind": kind, "lane": lane, "stage": "queued"})
+        self._emit(task, "queue_enter", {"kind": kind, "lane": lane, "attempt": 0})
         return task
 
     def _rendered_default(self) -> str:
@@ -979,13 +1139,27 @@ class Scheduler:
                 if pid and _pid_alive(int(pid)) and hasattr(self.runner, "adopt"):
                     self.handles[task["id"]] = self.runner.adopt(int(pid))
                     continue
+                now = float(self.clock())
+                self._close_stage(task, now)
+                task["stage"] = "ended"
+                task["stage_since"] = now
                 task["status"] = "failed"
                 task["reason"] = "orphaned"
-                task["ended_at"] = _iso(self.clock())
+                task["ended_at"] = _iso(now)
                 task["pid"] = None
                 self._release_task_token(task, "orphaned")
                 self._decision(task, "failed", "orphaned running task")
-                self._emit(task, "error", {"reason": "orphaned"}, status="error")
+                self._emit(
+                    task,
+                    "error",
+                    {
+                        "reason": "orphaned",
+                        "wall_seconds": round(self._task_timing(task, now)["wall_seconds"], 3),
+                        "blocked_seconds": round(task.get("blocked_seconds", 0.0), 3),
+                        "exec_seconds": round(task.get("exec_seconds", 0.0), 3),
+                    },
+                    status="error",
+                )
 
     def tick(self) -> None:
         now = float(self.clock())
@@ -1012,13 +1186,27 @@ class Scheduler:
                     self.runner.stop(handle)
                     self.runner.cleanup(handle)
                     self.handles.pop(tid, None)
+                    self._close_stage(task, now)
+                    task["stage"] = "ended"
+                    task["stage_since"] = now
+                    timing = self._task_timing(task, now)
                     task["status"] = "parked"
                     task["reason"] = "timeout"
                     task["ended_at"] = _iso(now)
                     task["pid"] = None
                     self._release_task_token(task, "timeout")
                     self._decision(task, "park", "timeout")
-                    self._emit(task, "timeout", {"seconds": timeout}, status="error")
+                    self._emit(
+                        task,
+                        "timeout",
+                        {
+                            "seconds": timeout,
+                            "wall_seconds": round(timing["wall_seconds"], 3),
+                            "blocked_seconds": round(timing["blocked_seconds"], 3),
+                            "exec_seconds": round(timing["exec_seconds"], 3),
+                        },
+                        status="error",
+                    )
                 continue
 
             self.runner.cleanup(handle)
@@ -1027,13 +1215,26 @@ class Scheduler:
             task["ended_at"] = _iso(now)
             task["pid"] = None
             tail = self._read_log_tail(task)
+            self._close_stage(task, now)
+            task["stage"] = "ended"
+            task["stage_since"] = now
+            timing = self._task_timing(task, now)
+            timing_bits = {
+                "wall_seconds": round(timing["wall_seconds"], 3),
+                "blocked_seconds": round(timing["blocked_seconds"], 3),
+                "exec_seconds": round(timing["exec_seconds"], 3),
+            }
 
             if int(rc) == 0:
                 task["status"] = "done"
                 task["reason"] = None
                 self._release_task_token(task, "done")
                 self._decision(task, "lane_done", "exit=0")
-                self._emit(task, "tool_done", {"returncode": 0, "kind": task.get("kind")})
+                self._emit(
+                    task,
+                    "tool_done",
+                    {"returncode": 0, "kind": task.get("kind"), **timing_bits},
+                )
                 continue
 
             rate_limited = int(rc) == 429 or bool(RATE_LIMIT_RE.search(tail))
@@ -1058,33 +1259,76 @@ class Scheduler:
                 if delay is None:
                     base = float(self.cfg.get("cooldown_seconds", 60))
                     delay = base * (2 ** max(0, int(task.get("attempts", 1)) - 1))
+                cooldown_seconds = max(0.0, float(delay))
                 if int(task.get("attempts", 0)) <= int(task.get("max_retries", 0)):
                     task["status"] = "cooldown"
                     task["reason"] = "rate_limit"
-                    task["cooldown_until"] = now + max(0.0, float(delay))
+                    task["cooldown_until"] = now + cooldown_seconds
+                    task["stage"] = "blocked"
+                    task["stage_since"] = now
+                    task["blocked_reason"] = "rate_limit"
                     self._release_task_token(task, "rate_limit")
-                    self._decision(task, "rate_limit", f"cooldown={int(max(0.0, float(delay)))}s")
-                    self._emit(task, "rate_limit", {"cooldown_seconds": max(0.0, float(delay))}, status="error")
+                    self._decision(task, "rate_limit", f"cooldown={int(cooldown_seconds)}s")
+                    self._emit(
+                        task,
+                        "cooldown_start",
+                        {
+                            "cooldown_seconds": cooldown_seconds,
+                            "cooldown_until": task["cooldown_until"],
+                            "reason": "rate_limit",
+                            **timing_bits,
+                        },
+                        status="error",
+                    )
+                    self._emit(
+                        task,
+                        "rate_limit",
+                        {"cooldown_seconds": cooldown_seconds, **timing_bits},
+                        status="error",
+                    )
                 else:
                     task["status"] = "failed"
                     task["reason"] = "rate_limit"
                     self._release_task_token(task, "rate_limit")
                     self._decision(task, "failed", "rate_limit retries exhausted")
-                    self._emit(task, "rate_limit", {"retries_exhausted": True}, status="error")
+                    self._emit(
+                        task,
+                        "rate_limit",
+                        {"retries_exhausted": True, **timing_bits},
+                        status="error",
+                    )
                 continue
 
             if int(task.get("attempts", 0)) <= int(task.get("max_retries", 0)):
                 task["status"] = "queued"
                 task["reason"] = f"retry_exit_{rc}"
+                task["stage"] = "queued"
+                task["stage_since"] = now
+                task["blocked_reason"] = None
                 self._release_task_token(task, f"retry_exit_{rc}")
                 self._decision(task, "retry", f"exit={rc}")
-                self._emit(task, "error", {"returncode": int(rc), "retry": True}, status="error")
+                self._emit(
+                    task,
+                    "error",
+                    {"returncode": int(rc), "retry": True, **timing_bits},
+                    status="error",
+                )
+                self._emit(
+                    task,
+                    "queue_enter",
+                    {"reason": f"retry_exit_{rc}", "attempt": task.get("attempts")},
+                )
             else:
                 task["status"] = "failed"
                 task["reason"] = f"exit_{rc}"
                 self._release_task_token(task, f"exit_{rc}")
                 self._decision(task, "failed", f"exit={rc}")
-                self._emit(task, "error", {"returncode": int(rc)}, status="error")
+                self._emit(
+                    task,
+                    "error",
+                    {"returncode": int(rc), **timing_bits},
+                    status="error",
+                )
 
     def _expire_cooldowns(self, now: float) -> None:
         for task in self.state["tasks"]:
@@ -1092,11 +1336,27 @@ class Scheduler:
                 continue
             until = task.get("cooldown_until")
             if until is None or float(until) <= now:
+                cooldown_seconds = self._close_stage(task, now)
+                task["stage"] = "queued"
+                task["stage_since"] = now
+                task["blocked_reason"] = None
                 task["status"] = "queued"
                 task["cooldown_until"] = None
                 task["reason"] = None
                 self._decision(task, "cooldown_end", "")
-                self._emit(task, "cooldown_end", {})
+                self._emit(
+                    task,
+                    "cooldown_end",
+                    {
+                        "cooldown_seconds": round(cooldown_seconds, 3),
+                        "blocked_seconds": round(task.get("blocked_seconds", 0.0), 3),
+                    },
+                )
+                self._emit(
+                    task,
+                    "queue_enter",
+                    {"reason": "cooldown_end", "attempt": task.get("attempts")},
+                )
 
     def _start_queued(self, now: float) -> None:
         b = self._lane_breakdown(now)
@@ -1124,11 +1384,24 @@ class Scheduler:
                 if dir_counts.get(direction, 0) >= self._quota(direction):
                     continue
             if int(task.get("attempts", 0)) > int(task.get("max_retries", 0)):
+                self._close_stage(task, now)
+                task["stage"] = "ended"
+                task["stage_since"] = now
                 task["status"] = "failed"
                 task["reason"] = "retries_exhausted"
                 task["ended_at"] = _iso(now)
                 self._decision(task, "failed", "retries exhausted")
-                self._emit(task, "error", {"reason": "retries_exhausted"}, status="error")
+                self._emit(
+                    task,
+                    "error",
+                    {
+                        "reason": "retries_exhausted",
+                        "queued_seconds": round(task.get("queued_seconds", 0.0), 3),
+                        "blocked_seconds": round(task.get("blocked_seconds", 0.0), 3),
+                        "exec_seconds": round(task.get("exec_seconds", 0.0), 3),
+                    },
+                    status="error",
+                )
                 continue
 
             model = task.get("model")
@@ -1141,6 +1414,9 @@ class Scheduler:
 
             cmd = self._render_command(task.get("command") or "", task)
             if not cmd:
+                self._close_stage(task, now)
+                task["stage"] = "ended"
+                task["stage_since"] = now
                 task["status"] = "failed"
                 task["reason"] = "no_command"
                 task["ended_at"] = _iso(now)
@@ -1160,8 +1436,26 @@ class Scheduler:
                     task_id=task["id"],
                 )
                 if not res.get("granted"):
+                    reason = str(res.get("wait_reason") or "unknown")
+                    if task.get("stage") != "blocked" or task.get("blocked_reason") != reason:
+                        prev_stage = task.get("stage")
+                        self._begin_stage(task, "blocked", now, reason=reason)
+                        if prev_stage == "queued":
+                            self._emit(
+                                task,
+                                "queue_leave",
+                                {
+                                    "reason": reason,
+                                    "queued_seconds": round(task.get("queued_seconds", 0.0), 3),
+                                },
+                            )
                     task["reason"] = res.get("wait_reason")
                     continue
+                if task.get("stage") == "blocked":
+                    self._close_stage(task, now)
+                    task["stage"] = "queued"
+                    task["stage_since"] = now
+                    task["blocked_reason"] = None
                 task["token_id"] = res.get("token_id")
                 self.save()
 
@@ -1170,6 +1464,9 @@ class Scheduler:
             try:
                 handle = self.runner.start(task, cmd, log_path)
             except Exception as exc:
+                self._close_stage(task, now)
+                task["stage"] = "ended"
+                task["stage_since"] = now
                 task["status"] = "failed"
                 task["reason"] = f"spawn_error:{exc}"
                 task["ended_at"] = _iso(now)
@@ -1179,6 +1476,10 @@ class Scheduler:
                 continue
 
             self.handles[task["id"]] = handle
+            queued_before = self._close_stage(task, now)
+            task["stage"] = "running"
+            task["stage_since"] = now
+            task["blocked_reason"] = None
             task["status"] = "running"
             task["reason"] = None
             task["started_at"] = _iso(now)
@@ -1192,8 +1493,28 @@ class Scheduler:
                 dir_counts[direction] = dir_counts.get(direction, 0) + 1
                 if task.get("kind") == "hypothesis":
                     hyp += 1
+            self._emit(
+                task,
+                "queue_leave",
+                {
+                    "queued_seconds": round(task.get("queued_seconds", 0.0), 3),
+                    "last_wait_seconds": round(queued_before, 3),
+                    "attempt": task["attempts"],
+                },
+            )
             self._decision(task, "lane_start", f"attempt={task['attempts']} model={task.get('model') or '-'}")
-            self._emit(task, "lane_start", {"attempt": task["attempts"], "model": task.get("model")})
+            timing = self._task_timing(task, now)
+            self._emit(
+                task,
+                "lane_start",
+                {
+                    "attempt": task["attempts"],
+                    "model": task.get("model"),
+                    "queued_seconds": round(timing["queued_seconds"], 3),
+                    "blocked_seconds": round(timing["blocked_seconds"], 3),
+                    "exec_seconds": round(timing["exec_seconds"], 3),
+                },
+            )
 
     def run_loop(
         self,
@@ -1255,6 +1576,7 @@ def _cmd_status(args) -> int:
     if args.json:
         payload = {
             "state_path": str(sched.state_path),
+            "history_path": str(sched.history_path),
             "tasks": tasks,
             "tokens": sched.state.get("tokens") or [],
             "env_leases": sched.state.get("env_leases") or {},

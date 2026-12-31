@@ -89,6 +89,9 @@ DEFAULTS = {
             "oscillation_rounds": 2,
             "resource_multiplier": 2.0,
             "baseline": "default_lane_timeout_min",
+            "missing_report_seconds": 90,
+            "silent_lane_seconds": 120,
+            "reread_threshold": 3,
         },
     },
     "model_probe": {
@@ -205,6 +208,9 @@ def validate_scheduler_config(cfg: dict) -> dict:
         _num(drift.get("loop_repeat_threshold"), "drift.loop_repeat_threshold", lo=2)
         _num(drift.get("oscillation_rounds"), "drift.oscillation_rounds", lo=1)
         _num(drift.get("resource_multiplier"), "drift.resource_multiplier", lo=1)
+        _num(drift.get("missing_report_seconds"), "drift.missing_report_seconds", lo=1)
+        _num(drift.get("silent_lane_seconds"), "drift.silent_lane_seconds", lo=1)
+        _num(drift.get("reread_threshold"), "drift.reread_threshold", lo=2)
 
     if errors:
         raise SystemExit("[FAIL] ctf.config.json scheduler 配置非法：" + "; ".join(errors))

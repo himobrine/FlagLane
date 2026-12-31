@@ -500,3 +500,8 @@ Oracle returns edit distance between guess and secret. Determine length from emp
 ## rvim Jail Escape via Python3 (BKP 2017)
 
 `rvim` blocks `:!` but `:python3 import os; os.system("cmd")` executes arbitrary commands. Check `:version` for `+python3`/`+lua`/`+ruby`. See [games-and-vms-3.md](games-and-vms-3.md#rvim-jail-escape-via-custom-vimrc-with-python3-execution-bkp-2017).
+
+<!-- ctf-local:misc-archives -->
+## Local additions (not from upstream)
+
+- [archives.md](archives.md) — Archive / WinRAR-visible metadata first (`7z l -slt`, `zipinfo -v`, `unrar l`): check unencrypted hint files, entry `Size` + `CRC` + encryption flag before any brute force. Distinguish ZipCrypto password scan from CRC32 plaintext reverse lookup (tiny encrypted entry + charset/length hint), use positive controls, and follow cost-balanced tool-vs-script choice. Double-check the 12-byte ZipCrypto header (`Packed Size - 12`) as a second constraint.

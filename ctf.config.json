@@ -20,6 +20,7 @@
   "scheduler": {
     "max_lanes_total": 4,
     "max_hypothesis_lanes": 3,
+    "max_direction_depth": 4,
     "default_task_timeout_min": 20,
     "default_lane_timeout_min": 3,
     "max_retries": 1,
@@ -70,7 +71,10 @@
       "loop_repeat_threshold": 3,
       "oscillation_rounds": 2,
       "resource_multiplier": 2.0,
-      "baseline": "default_lane_timeout_min"
+      "baseline": "default_lane_timeout_min",
+      "missing_report_seconds": 90,
+      "silent_lane_seconds": 120,
+      "reread_threshold": 3
     }
   },
   "model_probe": {

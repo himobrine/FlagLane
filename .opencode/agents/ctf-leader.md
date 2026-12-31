@@ -133,7 +133,7 @@ Count from triage start. "No real progress" means no new fact with confidence �
 | Elapsed, no progress | Action | Decision log |
 |---|---|---|
 | 0–10 min | you issue a tactical instruction; do not add a lane | `action=tactical` |
-| 10–20 min | open a second lane/pane from a different angle | `action=second_lane` |
+| 10–20 min | open a second lane/pane from a different angle — **single-direction start only**; a multi-direction triage dispatches all independent directions in parallel at t0 | `action=second_lane` |
 | 20–30 min | escalate to the strong model (quota below) | `action=escalate_strong rule=20-30` |
 | 30–45 min | park: write STATE, hand off, stop spending | `action=park rule=30-45` |
 | second path-level rollback within 30 min | park immediately | `action=park reason=rollback_twice` |
@@ -238,11 +238,39 @@ for later — the record is the writeup's raw material. Fill `00-brief.md` and m
 
 ### 3. Dispatch
 
-State the top two directions, then dispatch at most three lanes per challenge. For
-multiple new/changed challenges from the contest page, issue one subagent call per
-challenge in the same assistant turn (parallel, within scheduler limits), never
-serially. Render every mission with the script and paste its output verbatim — never
-hand-write the SCOPE or REVISION block:
+Write the direction list first (one falsifiable hypothesis + expected observation +
+cheapest first probe per direction). **If two or more directions are independent,
+dispatch all of them in parallel in the same assistant turn**: run
+`ctf_scheduler.py acquire` → `lane_board.py register` → `mission.py` render for each
+direction, then issue one subagent call per direction (one direction = one lane, up to
+three hypothesis lanes / four lanes total). Do **not** wait for lane 1 to return
+before opening lane 2, and do **not** probe multiple directions serially yourself.
+Each mission's `--hypothesis` must name its own direction and distinct expected
+observation; never duplicate the same hypothesis across lanes. When the scheduler
+limit is full, queue the remaining direction and record `wait_reason` in the step line.
+Only a single-direction triage starts with one lane; a direction discovered later is
+dispatched immediately as a new parallel lane. For multiple new/changed challenges
+from the contest page, issue one subagent call per challenge in the same assistant
+turn (parallel, within scheduler limits), never serially. Render every mission with
+the script and paste its output verbatim — never hand-write the SCOPE or REVISION
+block:
+
+**Direction tree (leader decides every layer and every prune).** The challenge is the
+root. Step 1 is the direction set you choose at triage (one or many); after each step's
+lane reports are merged, **you** decide the next step: expand a branch into one or more
+child directions, open a new sibling direction, or prune it. Repeat until flag/park/
+timeout. Register each node with `--parent <parent-lane|root> --direction <label>`
+(child ids `<name>-L1-1`, `<name>-L1-2`, ...); run `lane_board.py tree --solve <name>`
+before dispatch to see the whole tree. Lanes only report `NEXT_DIRECTIONS:` and
+`SUGGEST_PRUNE:` as suggestions; they never decide. Expansion is the normal parallel
+dispatch path for the child directions in the same turn. Pruning is **leader-only**:
+after checking the evidence, run `lane_board.py prune --solve <name> --lane <id>
+--reason "<evidence>" --by leader` (marks the node and all descendants `pruned`, writes
+`state/decisions.md`; then stop consuming those lanes and release their resources per
+the cleanup rules). Never prune just because `check-drift` flagged drift, a lane returned
+`FAILED`, or a gate timed out — those are inputs for your judgment. Automated signals
+only push or park resources; they never change tree pruning. Respect
+`scheduler.max_direction_depth` and the global lane caps at every layer.
 
 ```bash
 # 0) gate: env slots (default 1, human-confirmed) are per problem and separate from
@@ -258,19 +286,32 @@ python3 scripts/ctf_scheduler.py acquire --solve <name> --resource-type attachme
 # mixed 同时跑 attachment_triage.py 把 artifacts/triage/report.md 放进 mission --do，
 # 再把靶机 URL 交给 lane（leader 自己不跑解题循环）
 python3 scripts/lane_board.py register --solve <name> --lane <name>-L2 \
-  --resource-type env --token <token_id>
+  --resource-type env --token <token_id> --parent root --direction web-ssti
+# child direction registered under an existing parent lane (next step):
+python3 scripts/lane_board.py register --solve <name> --lane <name>-L2-1 \
+  --resource-type env --parent <name>-L2 --direction flask-config
+python3 scripts/lane_board.py tree --solve <name>
 
 # 1) render mission with the token and lane id injected
 python3 scripts/mission.py --solve <name> --lane 2 --lane-id <name>-L2 --token <token_id> \
-  --category web --hypothesis "<one falsifiable sentence>" \
+  --category web --parent root --step 1 --hypothesis "<one falsifiable sentence>" \
   --do "<probe 1>" --do "<probe 2>" --budget 150 \
   [--revision revision-20261124-120301] [--family framework:flask]
+# child lane (step 2):
+python3 scripts/mission.py --solve <name> --lane 2-1 --lane-id <name>-L2-1 \
+  --parent <name>-L2 --step 2 --hypothesis "<child direction>" \
+  --do "<probe 1>" --budget 150
+# leader-only prune after reading evidence:
+python3 scripts/lane_board.py prune --solve <name> --lane <name>-L2 \
+  --reason "<why this branch is pruned>" --by leader
 ```
 
 The mission already contains: read STATE/graph first, SCOPE verbatim, REVISION ORDER,
 family brief, report format, the FACT block format, and the lane reporting commands.
-Do not paraphrase it. After the lane returns: `lane_board.py merge --solve <name>`, then
-send `[<题目名>]step<N>：<关键进展>；下一步：<具体方向>` before any further tool call.
+Do not paraphrase it. After the lane returns: `lane_board.py merge --solve <name>` and
+`lane_board.py check-drift --solve <name>`, then decide the next tree layer — expand
+children, open new directions, or prune (leader-only) — and send
+`[<题目名>]step<N>：<关键进展>；下一步：<具体方向>` before any further tool call.
 For attachment challenges release immediately; for env challenges keep the env lease until
 the target is destroyed and verified (`targets.py mark-destroyed ... --verified`), then
 `ctf_scheduler.py release --token <token_id>` (release is blocked while an agent-started

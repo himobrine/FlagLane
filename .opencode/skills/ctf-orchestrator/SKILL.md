@@ -41,8 +41,11 @@ one 404 body, one default file (`robots.txt`).
 | must find clues on the open web, results are polluted, or a fetch returns 400 DataInspectionFailed | misc | `ctf-search` | `ctf-misc` |
 | encoding chain, jail, esolang, puzzle, mixed | misc | `ctf-misc` | `ctf-misc` |
 
-Tie-breaker: **which category's first probe is cheapest?** Pick that one.
-Never pick two. A wrong category costs 3 minutes; two categories cost 10.
+Tie-breaker: **which category's first probe is cheapest?** Pick that one category.
+Never dispatch two categories — but multiple **directions** inside the chosen category
+are expected and should go to parallel lanes (see Step 4).
+
+A wrong category costs 3 minutes; two categories cost 10.
 
 ## Step 3 — write the decision down
 
@@ -52,7 +55,7 @@ Append to `journal.md`:
 现象：<the one observation that decided it>
 判断：<category> — <why, in one clause>
 动作：load <skill>
-结果：<top 2 directions>；答案形状：<flag 格式 / unknown>
+结果：<top 2 directions>；方向：<dir1> / <dir2>（独立？并行派发：yes/no）；答案形状：<flag 格式 / unknown>
 ```
 
 A flag-shaped string is not the answer until it matches the declared `flag 格式` /
@@ -72,6 +75,23 @@ grep '^- \[' .opencode/skills/<skill>/SKILL.md | head -20   # ~2k tok instead of
 Dispatch with an explicit read plan — "read `.opencode/skills/<skill>/<topic>.md` lines
 1–300; do not load the skill" — so the lane pays the index and you keep the decision
 context. Three lanes that each load the skill pay three prefills.
+
+**Direction details (multi-direction = parallel lanes).** When triage yields two or
+more independent directions inside the chosen category, dispatch one lane per
+direction immediately, in the same turn (subject to the 3 hypothesis / 4 total lane
+limit). Do not wait for the first lane to fail before starting the second; do not
+try the directions serially yourself. Each lane's hypothesis must state a distinct
+direction and expected observation — never send the same hypothesis to two lanes.
+A later new direction is dispatched as a new parallel lane right away. If only one
+direction exists, start with one lane.
+
+**Direction tree.** Treat the challenge as the root. Step 1 is your triage direction
+set; after each step's lane evidence is merged, the leader chooses the next step:
+expand a branch into child directions (possibly many), add a sibling direction, or
+prune. Register child nodes with `lane_board.py register --parent <parent-lane|root>
+--direction <label>` and visualize with `lane_board.py tree`. Lanes only suggest
+`NEXT_DIRECTIONS` / `SUGGEST_PRUNE`; all expansion and pruning decisions belong to
+the leader. Automated drift/gate signals never prune a branch by themselves.
 
 If you will **solve it yourself**, load exactly one specialist skill and work from it.
 

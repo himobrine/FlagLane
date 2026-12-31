@@ -147,11 +147,29 @@ solves/_platform/<platform>/contest-page-<hash>.json  当前比赛页面题目�
 
 时间盒只定义预算；加 lane、升强模型、弃题按 `ctf-leader` 的决策表执行
 （10–20 分钟开第二 lane，20–30 分钟升强档，30–45 分钟 park，30 分钟内第二次路径级回滚直接 park）。
+若 triage 得到多个相互独立的方向，不套用“10–20 分钟开第二 lane”，在 t0 直接并行派发（见「方向细则」）。
 阈值在 `ctf.config.json`，每次决策往 `state/decisions.md` 追一行 `t+<分钟> action=...`。
 
 ## 并行
 
 - 总 lane ≤ 4（含工具 lane），假设 lane ≤ 3。
+- **方向细则（多方向并行）**：triage 结束时把候选方向列成清单，每条包含「可证伪假设 + 预期观测 + 成本最低的首探针」。
+  若存在 ≥2 个相互独立方向，必须**同轮**为每个方向分别走 `ctf_scheduler.py acquire` →
+  `lane_board.py register` → `mission.py` 渲染并派发 subagent（一个方向一个 lane，受总 lane ≤4 /
+  假设 lane ≤3 限制），不得等第一个 lane 返回后再开第二个，也不得由 leader 自己串行试方向。
+  不同 lane 必须是不同方向，禁止同一假设换个 lane 重复派发；超出并发上限时排队并在 step 行写 `wait_reason`。
+  仅当 triage 只有单一方向时才先派一个 lane，后续出现新方向立即补 lane。某 lane 确认 flag 后，
+  其余方向按既有规则不再消费结果并收尾资源。
+- **方向树（leader 逐层定方向与剪枝）**：根是题目；第 1 步由 leader 定方向集合（可多方向）并行派发，
+  每步 lane 返回并 merge 证据后，由 leader 判断下一步是“原方向下分叉出多个子方向 / 另开新方向 / 剪枝”，
+  以此类推直到 flag、park 或超时。子节点用 `lane_board.py register --parent <父 lane|root> --direction <名>`
+  登记（id 用层级命名如 `<题>-L1-1`），派发前用 `lane_board.py tree` 查看整棵树；`mission.py --parent`
+  写入父节点与 step。lane 只能回报 `NEXT_DIRECTIONS` / `SUGGEST_PRUNE` 作为证据建议，是否展开或剪枝
+  一律由 leader 决定，剪枝必须显式执行 `lane_board.py prune --lane <id> --reason "<判断依据>" --by leader`
+  （级联标记后代 `pruned`、写 `state/decisions.md` 并在 journal 记录）。`check-drift`、gate/timeout
+  只告警或做资源级 park，**不得自动剪枝方向**。每层并行仍受 lane 并发上限与 `scheduler.max_direction_depth` 约束。
+- **剪枝判定仅归 leader**：依据为连续负证据、前提被其他分支推翻、与已有分支重复、预算耗尽、
+  其他分支已确认 flag；不得因单条 `FAILED` 或自动 drift 信号就自行弃分支。
 - **比赛页面更新核对（只查当前比赛页）**：进入比赛 / 收到比赛页 URL 时，先用 Firefox MCP 读取该比赛页
   **全部**题目（含该页自身分页），把实时列表写到 `work/contest-page.json` 后执行
   `python3 scripts/contest_page.py sync "<比赛页URL>" --platform <平台> --data-file work/contest-page.json --json`；
@@ -178,6 +196,24 @@ solves/_platform/<platform>/contest-page-<hash>.json  当前比赛页面题目�
   3. 查证据链：偏移/哈希/常数是否来自 `artifacts/` 解析而非手抄，脚本有无硬编码 flag 或绕过路径；
   4. 通过后**才**由主 agent 落 `facts/`、`flag.txt`、`submission.md`、`state/latest.md`，跑 `check_solve.py`；
      不通过退回 lane 复核或主 agent 重做，并在 `journal.md` 记四字段块。
+
+## 速度可观测性与上报节律
+
+- **三套时间分开记**：`scripts/time_axis.py` 是唯一口径，`wall_seconds`（墙钟）/ `blocked_seconds`
+  （闸门等待 + 排队 + cooldown）/ `effective_seconds = wall - blocked`。
+  `state/decisions.md` 的调度行必须同时可读出 `t_wall=+Nm t_exec=+Nm blocked=Ns`，不得把排队或冷却时间算进有效执行。
+- **调度埋点**：`ctf_scheduler.py` 落 `queue_enter` / `queue_leave` / `gate_wait_start` / `gate_wait_end` /
+  `cooldown_start` / `cooldown_end` / `token_renewed`，并在任务上累计 `queued_seconds` / `blocked_seconds` /
+  `exec_seconds`；只追加的 `work/scheduler/history.jsonl` 用于回放，不能只依赖会被覆盖的 `state.json`。
+- **子 agent 上报节律**：每 2–3 次工具调用，或距上次上报超过 60 秒，必须运行 `lane_report.py summary`
+  与 `event`；出现关键结论立即上报，不等结束一次性返回。`lane_board.py check-drift` 额外检测
+  `missing_report` / `silent_lane` / `reread_state`。
+- **禁止空转重读**：同一 `state/latest.md` 或 `facts/index.json` 在同一子会话里不要读超过 2 次，
+  除非文件已更新或刚写入新 FACT；需要细节走 `progress.md` 或单个 fact doc。
+- **leader 决策闭环**：收到子 agent 的 `background-result` 后，先 `lane_board.py merge` + `check-drift`，
+  再决定继续/停止/后续派发；不要长时间空等单个子 agent。
+- **诊断工具**：`python3 scripts/analyze_session.py --since 2026-12-26` 只读分析 opencode 会话 JSON/DB
+  （兼容旧 `session_message.content` 与新 `session_part` 两种工具存储），输出 H1–H5 判定；比赛关键路径上不要跑。
 
 ## 模型升级
 
@@ -216,6 +252,18 @@ solves/_platform/<platform>/contest-page-<hash>.json  当前比赛页面题目�
   禁止原样重跑，也禁止用硬编码/换命令绕过路径问题；绕过不算修复。
 - **定稿前至少跑两次**：`cd solves/<题目名> && python3 scripts/solve.py`，以及从另一个
   cwd（如 `/tmp`）用绝对路径执行同一个入口。文档里的 Reproduce 必须是实测过的那条命令。
+
+## 工具与脚本取舍（成本平衡）
+
+- **最低成本优先，不搞“工具原教旨”。** 现成工具能一步给出结果就用工具（如 `7z l -slt`、
+  `zipinfo -v`、`unrar l`、`file`、`strings`、`binwalk -e`）；一个 5–10 行短脚本更快时
+  就直接写脚本（如 6 位 CRC32 枚举约 0.1 秒，比配置 `hashcat -m 11500` 省事）。
+- 不为“必须用工具”调半小时参数，也不重复造复杂工具已有的能力；选用的路径与失败原因
+  写入 `journal.md` / WP。
+- **先看免费元数据再爆破**：压缩包/文件题先看未加密文件、条目 `Size`/`CRC`/加密标志；
+  提示可能指向“小条目明文”而非“压缩包口令”。口令扫描是有界探测：一次 0 命中就停止
+  该方向，不在多个 lane 重复手写同一扫描器。
+- 爆破/字典/重复重连仍按既有规则落 `scripts/` 后台跑，不派 agent 空转。
 
 ## 记录
 

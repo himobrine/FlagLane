@@ -30,13 +30,24 @@ log each decision in `state/decisions.md`.
 - Maximum **4 lanes** total, including the tool lane.
 - At most **3 hypothesis lanes**; typical split is 2–3 hypothesis + 1 tool.
 - A lane is not a chat. It has one falsifiable hypothesis and one expected observation.
+- Directions form a **tree** rooted at the challenge: each step's results are merged
+  by the leader, who decides the next step's child/sibling directions or prunes a
+  branch. One node = one lane; children are registered with
+  `lane_board.py register --parent <lane|root> --direction <label>` and shown with
+  `lane_board.py tree`, bounded by `scheduler.max_direction_depth`.
+- Only the leader decides pruning. Lane `SUGGEST_PRUNE` / `FAILED` and drift/gate
+  signals are evidence inputs, never automatic branch removals.
 
 ### Spawn only when
 
+- triage yields two or more independent directions (parallel lanes immediately,
+  one direction per lane, within the lane limits), or
 - the attack surface is genuinely ambiguous (two or more plausible categories), or
 - one direction needs a long-running probe that must not block the others.
 
 Do **not** spawn when the next step is a single command — run it yourself.
+Do **not** serialise independent directions: start all of them in the same turn
+rather than waiting for lane 1 to fail first.
 
 ### Kill immediately when
 
@@ -84,9 +95,39 @@ The window is part of the clock. Measured on this workspace, with real prompt to
   load a skill pay 3 prefills.
 - One 43 KB dump costs 10% of the window. `head`/`grep` first, always.
 
+## Reporting cadence (speed observability)
+
+- Subagent: every 2–3 tool calls or >60s since the last report, call
+  `lane_report.py summary` + `lane_report.py event`; report as soon as a verdict lands.
+  An end-of-run dump is too late for the leader to act.
+- Do not re-read the same `state/latest.md` or `facts/index.json` more than twice in one
+  lane unless the file changed. `check-drift` flags `missing_report`, `silent_lane`,
+  `reread_state`.
+- Leader: after a `background-result`, run `lane_board.py merge` + `check-drift` before the
+  next decision; do not idle waiting for a single agent.
+- Time accounting: `wall` / `blocked` / `effective` are separate (`scripts/time_axis.py`);
+  gate waits and cooldowns are not effective execution time.
+
 ## Anti-patterns this skill exists to stop
 
 - Re-reading the same `strings` output with different `grep` patterns.
 - "Let me just try a few more payloads" after two clean negatives.
 - Writing the writeup while the solve is still open.
 - Spawning 5 agents "to be safe".
+- Leaving a lane silent for minutes and reporting only at the end.
+- Skipping free metadata: for archives/files, open the visible listing first (WinRAR /
+  `7z l -slt` / `zipinfo -v` / `unrar l` / `file` / `strings`) before any brute force.
+  A hint can describe a tiny entry's **plaintext length + CRC**, not the archive password.
+- Re-dispatching the same hypothesis to another lane after a bounded probe gets 0 hits
+  (e.g. 5 lanes hand-writing the same 6-digit zip scanner for 40 minutes). One bounded
+  probe per direction, then pivot on new evidence.
+- Recognising two or more independent directions at triage yet running them serially
+  (waiting for lane 1 before opening lane 2), or stuffing several independent
+  directions into one lane instead of parallel lanes.
+- Staying at one tree layer after a lane returned clear evidence for child directions,
+  or recursing without bound past `max_direction_depth`.
+- Letting a lane prune its own branch or letting drift/gate timeout auto-prune a
+  direction; only the leader may decide pruning after reading the evidence.
+- Treating "use the tool" as absolute: if a short script is faster (1e6 CRC32 lookups in
+  ~0.1 s) write the script; if one command wins (`7z l -slt`) run the tool. Lowest total
+  cost wins, and the choice is recorded in the journal/writeup.

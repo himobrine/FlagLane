@@ -57,6 +57,14 @@ def render(args) -> str:
 
     out: list[str] = []
     out.append(f"MISSION lane-{args.lane} — {name}" + (f"（{args.category}）" if args.category else ""))
+    lane_id = getattr(args, "lane_id", "") or f"{name}-L{args.lane}"
+    parent_text = str(getattr(args, "parent", "") or "root")
+    step_val = getattr(args, "step", None)
+    if step_val is None:
+        step_text = "1" if parent_text == "root" else "?"
+    else:
+        step_text = str(step_val)
+    out.append(f"Direction tree: node={lane_id} parent={parent_text} step={step_text} (leader decides expansion and pruning)")
     out.append("")
     out.append(f"Read `solves/{name}/state/latest.md` first, then `solves/{name}/facts/index.json`")
     out.append("(title + summary only). Open a fact's `doc` only after a title/summary hit.")
@@ -85,6 +93,7 @@ def render(args) -> str:
         out.append("简报只用于选探针，所有结论必须在本题重新验证。")
         out.append("")
     out.append(f"Hypothesis: {args.hypothesis}")
+    out.append("Direction is fixed: sibling lanes may run other directions in parallel; stay on your assigned direction and do not duplicate their hypotheses.")
     out.append(f"Budget: {args.budget} seconds, then stop and report.")
     out.append("Do, in order:")
     for i, probe in enumerate(probes, 1):
@@ -95,6 +104,8 @@ def render(args) -> str:
     out.append("- up to 10 evidence lines")
     out.append("- one reproduce command")
     out.append("- one next step")
+    out.append("- candidate next directions (`NEXT_DIRECTIONS: <direction> | <falsifiable hypothesis> | <cheapest first probe>`, one per line; leader decides, omit if none)")
+    out.append("- suggested branch prune (`SUGGEST_PRUNE: <evidence summary>` or `SUGGEST_PRUNE: -`; leader decides, never prune yourself)")
     out.append("- `FACT` blocks for anything that should survive this lane:")
     out.append("")
     out.append("```text")
@@ -123,7 +134,9 @@ def render(args) -> str:
     out.append(f"python3 scripts/lane_report.py progress --solve {name} --lane {lane_id} --line '<细节>'")
     out.append("```")
     out.append("")
+    out.append("上报节律（强制）：每完成 2–3 次工具调用，或距上次上报超过 60 秒，必须再运行一次 `summary` + `event`；关键结论出现时立即上报，不要等结束一次性返回。")
     out.append("每完成一步探针至少写一条 event；被拒绝/报错时把错误摘要写进 --error，供 leader 检测重复循环。")
+    out.append("禁止空转重读：同一个 `state/latest.md` / `facts/index.json` 不要反复读取（同一路径 >2 次即视为空转），除非文件已更新或你刚写入了新 FACT；需要细节时读 `progress.md` 或单个 fact doc。")
     out.append("运行中可执行 `python3 scripts/ctf_scheduler.py renew --token <上述 token>` 续期；结束时由 leader release。")
     out.append("")
     return "\n".join(out)
@@ -141,6 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--family", action="append", default=[])
     ap.add_argument("--lane-id", default="")
     ap.add_argument("--token", default="")
+    ap.add_argument("--parent", default="", help="parent lane id (root if omitted)")
+    ap.add_argument("--step", type=int, default=None, help="direction-tree step/layer")
     return ap
 
 
