@@ -320,6 +320,66 @@ solves/_platform/<platform>/contest-page-<hash>.json  当前比赛页面题目�
 - 未出/被拒连的题在开头单独标一行「未出：<题目>（<原因>）」，不埋在长文里。
 - 探活仍失败时，把「需要重开实例 / 提供题名或附件」作为待用户确认项放在当轮回复最前面。
 
+## 人机验证暂停（硬规则）
+
+- **每次遇到人机验证都必须立即停下，由人完成验证后再继续。** 触发包括：图形/短信/邮箱验证码、滑块或点选、
+  reCAPTCHA/hCaptcha/Geetest、Cloudflare/WAF “verify you are human”、登录 2FA/设备确认、平台风控或
+  “请完成验证后继续”。例外：CTF 题目自身考点就是验证码识别/绕过（challenge-owned，journal 记录注明）。
+- **禁止绕过**：不重试、不刷新刷验证、不换 UA/IP/账号、不 OCR/自动打码/使用第三方打码、不清 cookie、
+  不重新登录；保留 Firefox MCP 当前页面与会话，不关闭浏览器。
+- **子代理协议**：立即停止当前操作，执行
+  `lane_report.py event --phase human_verify --message "HUMAN_VERIFY_REQUIRED url=<...> need=<...>"` 和
+  `lane_report.py summary --status waiting --last-summary "HUMAN_VERIFY_REQUIRED ..."`，返回
+  `STATUS: BLOCKED_HUMAN_VERIFY` 后结束，不再发任何探针。
+- **Leader 协议**：merge/check-drift 看到 `HUMAN_VERIFY_REQUIRED` 后不再派该方向探针、不重复原动作。执行
+  `ctf_scheduler.py gate open --solve <name> --lane <lane> --trigger human_verify --url "<URL>" --summary "<需完成的验证>"`，
+  更新 `state/latest.md`（待定=等待人工验证），并在会话单独输出：
+  `[需要人工验证] <题目>/<lane>：请在 Firefox 页面 <URL> 完成 <验证>，完成后回复「已验证」或「继续」。`
+  随后结束本轮，不 sleep/轮询、不派替代 lane 绕过。
+- **共享会话**：若验证发生在共享浏览器/登录态（如 NSSCTF/CTF² 登录或提交），同时暂停所有依赖该会话的 lane
+  （含不再派发新 lane）；独立方向可继续，但不得触碰该会话。
+- **恢复**：用户回复验证完成后，leader 先用 Firefox MCP 只读确认页面已通过；仍未通过则继续等待、不自动尝试；
+  通过后执行 `ctf_scheduler.py gate respond --solve <name> --lane <lane> --decision continue --trigger human_verify --note "人工验证完成"`，
+  更新 latest/journal，恢复同一 lane（续用会话或同 lane id 续派 mission，保持同一浏览器会话）继续后续步骤。
+- `human_verify` gate 不计入 `max_per_problem` 配额、不设自动超时 park（可重复出现，必须由人确认后 continue 或人工 abort）；
+  `check-drift` 跳过处于人机验证等待的 lane，避免等待期间产生假 drift/轻推。
+- **已知不可用站点（黑名单）：禁止使用高德地图。** 高德/Amap/Gaode 全站禁止通过 Firefox MCP、webfetch、curl、
+  脚本或 API 访问（`amap.com`、`gaode.com` 及其子域，如 `ditu.amap.com`、`lbs.amap.com`、`m.amap.com`、
+  `restapi.amap.com`，含分享页与跳转页）。原因：MCP 浏览器访问会一直过不了其人机验证，不要尝试或反复刷新。
+  地图/坐标/地点/OSINT 查询改用 OpenStreetMap（`openstreetmap.org`）、Nominatim/Overpass（遵守限速）或
+  题目给定/本地地图数据；若替代源也弹出人机验证，按本节「人机验证暂停」停下来交人，不得绕过。
+
+## 找不到的信息（人处理，无限制）
+
+- **触发**：有界搜索/探测后仍找不到继续解题必需的信息——登录墙/付费墙/内容被删/需要人机验证、
+  缺少提示或附件、目标信息不明、搜索无结果等（连续 2 次负结果或 lane 预算耗尽即算）。
+  **不要反复换关键词或开重复 lane 空转，及时在会话中通知人处理。**
+- **通知模板（必须单独输出，必须含网址）**：
+  ```text
+  [需要人工提供信息] <题目>/<lane>
+  - 需要的信息：<具体缺少什么 / 要确认的问题>
+  - 网址：<具体 URL；多条全部列出>
+  - 请人处理：人处理不需要任何限制，可用任意浏览器/账号/网络/工具查询、登录或复制内容；
+    请把结果（文字/截图/文件路径）发回。
+  完成后回复结果或「已补充」。
+  ```
+  URL 必填：至少给一个具体 URL（题目页/目标页/登录页/搜索 URL/平台页）；没有现成页面时给出可用的搜索 URL。
+- **子代理协议**：停止搜索，执行
+  `lane_report.py event --phase missing_info --message "INFO_NEEDED: <what> | URL: <url>"` 和
+  `lane_report.py summary --status waiting --last-summary "INFO_NEEDED: <what> | URL: <url>"`，
+  返回 `STATUS: BLOCKED_MISSING_INFO` 后结束，不再发探针。
+- **Leader 协议**：执行 `ctf_scheduler.py gate open --solve <name> --lane <lane> --trigger human_info --url "<URL>" --summary "需要的信息：<what>"`，
+  更新 `state/latest.md`（待定=等待人工信息），按上面模板在会话中输出，然后结束本轮，
+  不 sleep/轮询、不派重复 lane。共享信息影响多 lane 时，同时暂停/不派依赖同一缺失信息的 lane。
+- **人处理无限制**：提示人处理时不得限制其工具、站点、账号或网络（包括 agent 自己禁用的高德地图或
+  其他黑名单站点）；agent 自身的禁用/人机验证规则只约束 agent，不适用于人。
+- **恢复**：人回复所提供的信息后，leader 把非敏感结果记入 `facts/`/`artifacts/`/`journal.md`
+  （凭据/token/cookie 不写日志），执行
+  `ctf_scheduler.py gate respond --solve <name> --lane <lane> --decision continue --trigger human_info --note "人工提供：<摘要>"`，
+  更新 latest 并恢复同一 lane（或按新信息调整方向）继续；若人表示也找不到，leader 决定 prune/park。
+- `human_info` gate 不计入 `max_per_problem` 配额、不设自动超时 park，可重复出现；
+  `check-drift` 跳过处于 human_info 等待或 `INFO_NEEDED` waiting 的 lane。
+
 ## 安全边界
 
 - 只碰赛题给定的主机、域名、文件。

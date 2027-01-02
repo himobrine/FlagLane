@@ -128,6 +128,17 @@ The window is part of the clock. Measured on this workspace, with real prompt to
   or recursing without bound past `max_direction_depth`.
 - Letting a lane prune its own branch or letting drift/gate timeout auto-prune a
   direction; only the leader may decide pruning after reading the evidence.
+- Retrying or refreshing a CAPTCHA/anti-bot page, auto-OCR/third-party captcha solving,
+  switching accounts/IPs, clearing cookies or re-login, or dispatching another lane to
+  bypass human verification. Every human verification stops the lane immediately
+  (`HUMAN_VERIFY_REQUIRED`, `STATUS: BLOCKED_HUMAN_VERIFY`) until a human completes it
+  and the leader resumes after read-only confirmation.
+- Burning time on endless keyword/engine switches for information that is not findable
+  automatically instead of notifying the human promptly with `INFO_NEEDED` +
+  `STATUS: BLOCKED_MISSING_INFO` and a concrete URL.
+- Asking the human for missing information without a concrete URL, without saying
+  exactly what info is needed, or restricting the human to agent-approved tools/sites
+  ("人处理不需要任何限制" — the human may use any browser/account/network/tool).
 - Treating "use the tool" as absolute: if a short script is faster (1e6 CRC32 lookups in
   ~0.1 s) write the script; if one command wins (`7z l -slt`) run the tool. Lowest total
   cost wins, and the choice is recorded in the journal/writeup.

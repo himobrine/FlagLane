@@ -750,11 +750,24 @@ def check_drift(solve: Path, now: str | None = None, dry_run: bool = False) -> d
     now_epoch = _now_epoch(now)
     actions: list[dict] = []
     report: dict[str, dict] = {}
+    gates_state = load_gates_state(solve)
+    paused_human = {
+        g.get("lane_id")
+        for g in (gates_state.get("gates") or [])
+        if g.get("status") == "open" and g.get("trigger") in ("human_verify", "human_info")
+    }
 
     for lane_id, lane in sorted((data.get("lanes") or {}).items()):
         if lane.get("tree_status") in ("pruned", "confirmed"):
             continue
         if lane.get("status") in ("aborted", "done", "failed", "parked"):
+            continue
+        if lane_id in paused_human:
+            continue
+        last_summary = str(lane.get("last_summary") or "")
+        if lane.get("status") == "waiting" and (
+            "HUMAN_VERIFY_REQUIRED" in last_summary or "INFO_NEEDED" in last_summary
+        ):
             continue
         entry = _get_lane_entry(lanes_state["lanes"], lane_id)
         entry.update(

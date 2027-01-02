@@ -33,6 +33,11 @@ CTF 的"搜索阶段"其实有三种互不相干的失败，混为一谈就会�
 6. **一次只改一个变量。** 引擎、dork、端点三者不要同时改，否则结果无法归因。
 7. **关 JS 弱于看 Network。** DevTools 里 Disable JavaScript 对 SPA 只会得到白屏；
    真正对应"绕过前端渲染"的是 Network → XHR/Fetch 的原始响应。
+8. **禁用高德地图。** 不要用 MCP 浏览器、`search_safe.py fetch`、webfetch/curl 或 API 访问
+   高德地图（`amap.com`、`gaode.com` 及 `ditu/lbs/m/restapi` 子域、分享/跳转页）：MCP 浏览器
+   访问会一直过不了其人机验证。地图/坐标/地点查询改用 OpenStreetMap（`openstreetmap.org`）、
+   Nominatim/Overpass（遵守限速）或题目给定/本地数据；替代源若弹验证，按 AGENTS 的人机验证
+   暂停规则停下来交人，不得绕过。
 
 ## 索引
 
@@ -59,3 +64,6 @@ python3 scripts/search_safe.py selftest
 - 15 分钟没有新的**独特征兆串** → 换信息源（writeup / 源码 / 附件本身），不要继续换 dork。
 - 同一 URL 两次抓取一致且无命中 → 数据不在该页，去 Network / 接口 / 归档。
 - 一旦出现 400 → 立即停手，按 `provider-400.md` 处置；不要在已污染的会话里重试。
+- 有界搜索仍找不到必需信息（登录墙/删页/缺提示/连续 2 次负结果）→ 立即停止搜索，按 AGENTS
+  「找不到的信息」上报 `INFO_NEEDED: <需要什么> | URL: <具体网址>` 并返回
+  `STATUS: BLOCKED_MISSING_INFO`，由 leader 在会话中通知人处理并给出网址；人处理不受任何限制。

@@ -763,6 +763,7 @@ class Scheduler:
         trigger: str = "stall",
         summary: str = "",
         now: float | None = None,
+        url: str = "",
     ) -> dict:
         now = float(now if now is not None else self.clock())
         solve_dir = self._resolve_solve_dir(solve)
@@ -772,12 +773,14 @@ class Scheduler:
                 return {"opened": False, "reason": "already_open", "gate": gate}
         gate_cfg = self.cfg.get("human_gate") or {}
         quota = int(gate_cfg.get("max_per_problem", 1))
+        no_quota = ("human_initiated", "human_verify", "human_info")
+        no_timeout = ("human_verify", "human_info")
         system_count = sum(
             1
             for g in gates
-            if g.get("solve") == solve and g.get("trigger") != "human_initiated" and g.get("quota_counted", True)
+            if g.get("solve") == solve and g.get("trigger") not in no_quota and g.get("quota_counted", True)
         )
-        if trigger != "human_initiated" and quota >= 0 and system_count >= quota:
+        if trigger not in no_quota and quota >= 0 and system_count >= quota:
             return {"opened": False, "reason": "quota_exceeded", "gate": None}
         n = int(self.state.get("next_gate", 1))
         gate_id = f"gate-{n:04d}"
@@ -790,10 +793,11 @@ class Scheduler:
             "lane_id": lane_id,
             "trigger": trigger if trigger in GATE_TRIGGERS + ("human_initiated",) else "stall",
             "summary": summary[:800],
+            "url": str(url or "")[:800],
             "status": "open",
-            "quota_counted": trigger != "human_initiated",
+            "quota_counted": trigger not in no_quota,
             "opened_at": _iso(now),
-            "timeout_at": _iso(now + timeout_min * 60.0),
+            "timeout_at": None if trigger in no_timeout else _iso(now + timeout_min * 60.0),
             "decided_at": None,
             "decision": None,
             "note": "",
@@ -1656,7 +1660,13 @@ def _cmd_release(args) -> int:
 
 def _cmd_gate_open(args) -> int:
     sched = Scheduler(args.state)
-    res = sched.gate_open(args.solve, args.lane, trigger=args.trigger, summary=args.summary)
+    res = sched.gate_open(
+        args.solve,
+        args.lane,
+        trigger=args.trigger,
+        summary=args.summary,
+        url=getattr(args, "url", ""),
+    )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
 
@@ -1752,6 +1762,7 @@ def build_parser() -> argparse.ArgumentParser:
     gp.add_argument("--lane", required=True)
     gp.add_argument("--trigger", default="stall", choices=GATE_TRIGGERS + ("human_initiated",))
     gp.add_argument("--summary", default="")
+    gp.add_argument("--url", default="", help="page URL needing human verification")
     gp.set_defaults(func=_cmd_gate_open)
 
     gp = gsub.add_parser("respond", parents=[common])

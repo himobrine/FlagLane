@@ -99,8 +99,40 @@ def render(args) -> str:
     for i, probe in enumerate(probes, 1):
         out.append(f"{i}. {probe}")
     out.append("")
+    out.append(
+        "Human verification (hard stop): if any page/action requires CAPTCHA, slider, SMS/email code, "
+        "2FA, or an anti-bot 'verify you are human' check, stop immediately. Do NOT retry, refresh, OCR, "
+        "use third-party captcha solvers, change IP/account, clear cookies or re-login; keep the browser "
+        "page/session open. Report with:"
+    )
+    out.append(
+        f"`python3 scripts/lane_report.py event --solve {name} --lane {lane_id} --phase human_verify "
+        "--message \"HUMAN_VERIFY_REQUIRED url=<...> need=<...>\"` and "
+        f"`python3 scripts/lane_report.py summary --solve {name} --lane {lane_id} --status waiting "
+        "--last-summary \"HUMAN_VERIFY_REQUIRED url=<...> need=<...>\"`, "
+        "then return `STATUS: BLOCKED_HUMAN_VERIFY` and stop probing."
+    )
+    out.append(
+        "Banned site: never access Amap / Gaode Maps (amap.com, gaode.com and subdomains such as "
+        "ditu/lbs/m/restapi) — it cannot pass human verification in the MCP browser. For maps, "
+        "geocoding or OSINT use OpenStreetMap (openstreetmap.org) / Nominatim / Overpass (respect "
+        "rate limits) or challenge-provided/local data instead; if any other map source asks for "
+        "human verification, stop per the rule above."
+    )
+    out.append(
+        "Missing info (ask human early): if required information cannot be found after a bounded "
+        "search (login/paywall/deleted page/unknown target/missing hint, or 2 clean negative probes), "
+        "stop searching and report `INFO_NEEDED: <what info is needed> | URL: <concrete URL>` via "
+        f"`lane_report.py event --solve {name} --lane {lane_id} --phase missing_info --message "
+        "\"INFO_NEEDED: <what> | URL: <url>\"` and `lane_report.py summary --status waiting "
+        "--last-summary \"INFO_NEEDED: <what> | URL: <url>\"`, then return "
+        "`STATUS: BLOCKED_MISSING_INFO` and stop probing. Always include the concrete URL(s). "
+        "The human handles it with NO restrictions (any browser/account/network/tool, including "
+        "sites banned for agents); never impose agent restrictions on the human."
+    )
+    out.append("")
     out.append("Return exactly:")
-    out.append("- `STATUS: CONFIRMED|PARTIAL|FAILED`")
+    out.append("- `STATUS: CONFIRMED|PARTIAL|FAILED|BLOCKED_HUMAN_VERIFY|BLOCKED_MISSING_INFO`")
     out.append("- up to 10 evidence lines")
     out.append("- one reproduce command")
     out.append("- one next step")

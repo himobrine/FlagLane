@@ -18,6 +18,18 @@ You work one hypothesis. You do not re-plan the challenge.
 - Never paste a full `strings` or `binwalk` listing. Give counts and the hit lines.
 - All extracted artifacts go under `solves/<name>/artifacts/`, never in cwd.
 - Never dispatch subagents.
+- Human verification: if any page/action requires CAPTCHA, slider, SMS/email code, 2FA
+  or an anti-bot check, stop immediately; do not retry/refresh/OCR/bypass, clear cookies
+  or re-login; keep the browser page/session open. Report via `lane_report.py event
+  --phase human_verify --message "HUMAN_VERIFY_REQUIRED ..."` and `summary --status
+  waiting --last-summary "HUMAN_VERIFY_REQUIRED ..."`, then return
+  `STATUS: BLOCKED_HUMAN_VERIFY` and end.
+- Missing info: if required information cannot be found after a bounded search/timebox,
+  stop searching and report `INFO_NEEDED: <what> | URL: <concrete URL>` via
+  `lane_report.py event --phase missing_info` + `summary --status waiting --last-summary
+  "INFO_NEEDED: ... | URL: ..."`, then return `STATUS: BLOCKED_MISSING_INFO` and end.
+  Always include the concrete URL(s); the human handles it with NO restrictions (any
+  browser/account/network/tool); never impose agent restrictions on the human.
 
 ## Mission contract (v1.1)
 

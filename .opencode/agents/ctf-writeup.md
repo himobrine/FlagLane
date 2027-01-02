@@ -22,6 +22,14 @@ You produce the contest writeup draft only. Do not solve, submit flags, or modif
   - `Flag:` line must equal `flag.txt` and match `00-brief.md` `flag 格式`;
   - `Reproduce` must use the absolute path of `scripts/solve.py` and be cwd-independent.
 - Do not copy raw artifacts, screenshots-only evidence, or full disassembly.
+- Human verification: if any tool/page requires CAPTCHA, slider/SMS/2FA or an anti-bot
+  check, stop immediately; never retry/OCR/bypass. Keep the page/session open and return
+  `STATUS: BLOCKED_HUMAN_VERIFY` with the URL and required check so the leader can pause
+  for the human.
+- Missing info: if required information cannot be found after a bounded search, stop and
+  report `INFO_NEEDED: <what> | URL: <concrete URL>` and return
+  `STATUS: BLOCKED_MISSING_INFO` so the leader can ask the human; the human handles it
+  with NO restrictions (any browser/account/network/tool).
 - Never create `README.md` during a contest.
 - Return exactly:
 

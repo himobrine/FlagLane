@@ -60,7 +60,9 @@
       "triggers": [
         "stall",
         "loop",
-        "resource"
+        "resource",
+        "human_verify",
+        "human_info"
       ],
       "max_per_problem": 1,
       "timeout_minutes": 15,

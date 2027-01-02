@@ -343,6 +343,89 @@ Default is fully autonomous: happy-path solving must not open any human gate.
   `lane_board.py render --solve <name>` (or `ctf_scheduler.py status --view`).
   Full child process stays in `work/lane/<id>/progress.md`; do not paste it back.
 
+#### Human verification pause (mandatory, every time)
+
+Whenever a page or action requires human verification — CAPTCHA, slider/click, SMS/email
+code, reCAPTCHA/hCaptcha/Geetest, Cloudflare/WAF "verify you are human", 2FA/device
+confirmation, or an anti-bot block — **stop immediately and let the human verify**. Do
+not retry, refresh, OCR/auto-solve, use third-party captcha services, change UA/IP/account,
+clear cookies, or re-login. Keep the current Firefox page/session open. (Exception: a
+CTF challenge whose own puzzle is a captcha; note challenge-owned in the journal.)
+
+- If a lane reports `HUMAN_VERIFY_REQUIRED` (event `--phase human_verify`,
+  `status=waiting`, return `STATUS: BLOCKED_HUMAN_VERIFY`), do not dispatch probes for
+  that direction and do not repeat the failed action. Open the pause gate:
+  ```bash
+  python3 scripts/ctf_scheduler.py gate open --solve <name> --lane <lane> \
+    --trigger human_verify --url "<page URL>" \
+    --summary "需要人工完成：<captcha/滑块/2FA 等>"
+  ```
+  Update `state/latest.md` (待定：等待人工验证) and emit a standalone prompt:
+  `[需要人工验证] <题目>/<lane>：请在 Firefox 页面 <URL> 完成 <验证>，完成后回复「已验证」或「继续」。`
+  Then end the turn — no sleep/polling, no replacement lane, no bypass.
+- If the verification blocks a shared browser/login session (NSSCTF/CTF² login or
+  submission), pause every lane that depends on that session (open `human_verify` gate /
+  stop dispatching them); independent directions may continue but must not touch that
+  session.
+- After the user replies that verification is complete: first verify via Firefox MCP
+  (read-only) that the page passed. If still challenged, stay paused and ask again,
+  never auto-attempt. Once passed, resume:
+  ```bash
+  python3 scripts/ctf_scheduler.py gate respond --solve <name> --lane <lane> \
+    --decision continue --trigger human_verify --note "人工验证完成"
+  ```
+  Update `state/latest.md` / `journal.md`, continue the same lane (follow-up session or
+  same lane id with the same browser session; do not re-login or clear cookies).
+- `human_verify` gates are not counted against `max_per_problem`, have no automatic
+  timeout park, and must wait for human confirmation (`continue` or explicit `abort`).
+- **Banned map source:** never use or dispatch lanes to Amap / Gaode Maps (`amap.com`,
+  `gaode.com`, and subdomains `ditu/lbs/m/restapi`, share/redirect pages) — the MCP
+  browser cannot pass its human verification and will loop. For map/geolocation/OSINT
+  directions, specify OpenStreetMap (`openstreetmap.org`), Nominatim/Overpass (respect
+  rate limits), or challenge-provided/local data in the mission; if another map source
+  asks for human verification, pause per the rule above.
+
+#### Missing info → ask human early (human has no restrictions)
+
+When required information cannot be found after a bounded search (login/paywall/deleted
+page/unknown target/missing hint/2 clean negative probes), stop searching and notify the
+human in the session immediately — do not burn more lanes or keywords. If a lane reports
+`INFO_NEEDED: <what> | URL: <url>` (event `--phase missing_info`, `status=waiting`,
+return `STATUS: BLOCKED_MISSING_INFO`), pause the lane and ask:
+
+```bash
+python3 scripts/ctf_scheduler.py gate open --solve <name> --lane <lane> \
+  --trigger human_info --url "<concrete URL>" \
+  --summary "需要的信息：<what info is needed>"
+```
+
+Emit this standalone block (URL is mandatory; give the search URL if no page exists):
+
+```text
+[需要人工提供信息] <题目>/<lane>
+- 需要的信息：<具体缺少什么 / 要确认的问题>
+- 网址：<具体 URL（多条列全部）>
+- 请人处理：人处理不需要任何限制，可用任意浏览器/账号/网络/工具查询、登录或复制内容；
+  请把结果（文字/截图/文件路径）发回。
+完成后回复结果或「已补充」。
+```
+
+Update `state/latest.md` (待定=等待人工信息) and end the turn — no sleep/polling, no
+duplicate lane. **Never impose agent restrictions on the human**: the human may use any
+site/tool/account/network, including Amap and other sites blacklisted for agents.
+
+After the human replies with the information: record non-sensitive results in
+`facts/`/`artifacts/`/`journal.md` (never log credentials/tokens/cookies), resume with
+
+```bash
+python3 scripts/ctf_scheduler.py gate respond --solve <name> --lane <lane> \
+  --decision continue --trigger human_info --note "人工提供：<summary>"
+```
+
+update `state/latest.md`, and continue the lane (or adjust direction on the new info).
+If the human also cannot find it, decide whether to prune or park. `human_info` gates
+are not counted against `max_per_problem` and have no automatic timeout park.
+
 ### 4. Merge facts
 
 Subagents return `FACT type=... confidence=... basis=... parents=...` blocks. Persist

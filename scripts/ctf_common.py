@@ -78,7 +78,7 @@ DEFAULTS = {
             "summary_max_tokens": 200,
         },
         "human_gate": {
-            "triggers": ["stall", "loop", "resource"],
+            "triggers": ["stall", "loop", "resource", "human_verify", "human_info"],
             "max_per_problem": 1,
             "timeout_minutes": 15,
             "timeout_action": "park",
@@ -141,7 +141,7 @@ def load_config() -> dict:
 
 
 ENV_SLOTS_SOURCES = ("default", "human_confirmed", "auto_suggested")
-GATE_TRIGGERS = ("stall", "loop", "resource", "confidence")
+GATE_TRIGGERS = ("stall", "loop", "resource", "confidence", "human_verify", "human_info")
 GATE_TIMEOUT_ACTIONS = ("park", "continue", "abort")
 
 

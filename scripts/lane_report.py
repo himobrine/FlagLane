@@ -43,6 +43,8 @@ PHASES = (
     "finding",
     "stall",
     "loop",
+    "human_verify",
+    "missing_info",
     "report",
     "other",
 )

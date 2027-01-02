@@ -17,6 +17,23 @@ You work one hypothesis. You do not re-plan the challenge.
 - Report exactly: `STATUS: CONFIRMED|PARTIAL|FAILED` / up to 10 evidence lines /
   one reproduce command / one next step.
 - Never dispatch subagents.
+- Human verification: if any page/action requires CAPTCHA, slider, SMS/email code, 2FA
+  or an anti-bot check, stop immediately; do not retry/refresh/OCR/bypass, clear cookies
+  or re-login; keep the browser page/session open. Report via `lane_report.py event
+  --phase human_verify --message "HUMAN_VERIFY_REQUIRED ..."` and `summary --status
+  waiting --last-summary "HUMAN_VERIFY_REQUIRED ..."`, then return
+  `STATUS: BLOCKED_HUMAN_VERIFY` and end.
+- Missing info: if required information cannot be found after a bounded search/timebox,
+  stop searching and report `INFO_NEEDED: <what> | URL: <concrete URL>` via
+  `lane_report.py event --phase missing_info` + `summary --status waiting --last-summary
+  "INFO_NEEDED: ... | URL: ..."`, then return `STATUS: BLOCKED_MISSING_INFO` and end.
+  Always include the concrete URL(s); the human handles it with NO restrictions (any
+  browser/account/network/tool); never impose agent restrictions on the human.
+- Banned map source: never access Amap / Gaode Maps (`amap.com`, `gaode.com` and subdomains
+  such as `ditu/lbs/m/restapi`) — the MCP browser cannot pass its human verification.
+  For map/geolocation/OSINT use OpenStreetMap (`openstreetmap.org`), Nominatim/Overpass
+  (respect rate limits) or challenge-provided/local data; if another map source asks for
+  human verification, stop per the human-verification rule above.
 - Scope: public information only, and only what the challenge points at. No mass scanning.
 
 ## Mission contract (v1.1)
@@ -44,6 +61,9 @@ You work one hypothesis. You do not re-plan the challenge.
 4. **Puzzle logic**: model it as code immediately. If it needs more than 20 lines of manual
    reasoning, it needs a script.
 5. **OSINT-lite**: only given hints — metadata, timestamps, EXIF GPS, wayback, certificate SANs.
+   For map/place lookups use OpenStreetMap / Nominatim / Overpass or challenge-local data;
+   Amap / Gaode Maps (`amap.com`, `gaode.com`) is banned (MCP browser never passes its
+   human verification).
    Any external fetch goes through `python3 scripts/search_safe.py query|fetch`: the raw body
    lands in `artifacts/` and only the digest enters the transcript. Never paste a results page
    or snippet — that trips provider input inspection (`400 DataInspectionFailed`) and poisons
